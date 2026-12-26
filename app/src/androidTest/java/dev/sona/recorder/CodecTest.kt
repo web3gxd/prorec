@@ -11,6 +11,39 @@ import org.junit.Test
 class CodecTest {
     private val cache get() = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
 
+    @Test fun losslessFlacDecodesToExactlyTheSamePcmAsWav24() {
+        val work = Files.createTempDirectory(cache.toPath(), "quantization-").toFile()
+        try {
+            val raw = File(work, "test.f32")
+            val decoded = File(work, "test-decoded.f32")
+            val frames = 29149
+            val edge = floatArrayOf(-2f, -1f, -8388607.5f / 8388608f, -.5f, 0f, .5f,
+                8388607f / 8388608f, 1f, 2f)
+            for (channels in 1..2) {
+                val data = ByteBuffer.allocate(frames * channels * 4).order(LITTLE_ENDIAN)
+                repeat(frames * channels) { i ->
+                    val v = (i * 17009L % 16777216 - 8388608).toFloat()
+                    data.putFloat(when {
+                        i < edge.size -> edge[i]
+                        i % 2 == 0 -> v / 8388608f
+                        else -> (v + .5f) / 8388608f
+                    })
+                }
+                raw.writeBytes(data.array())
+                fun roundtrip(format: String): ByteArray {
+                    val file = File(work, if (format == "FLAC") "test.flac" else "test.wav")
+                    AudioFiles.encode(raw, file, format, 48000, channels)
+                    assertTrue(AudioFiles.verify(file, format, 48000, channels, frames.toLong()))
+                    AudioFiles.decode(file, decoded)
+                    return decoded.readBytes()
+                }
+                assertArrayEquals("channels=$channels", roundtrip("WAV24"), roundtrip("FLAC"))
+            }
+        } finally {
+            assertTrue(work.deleteRecursively())
+        }
+    }
+
     @Test fun audioRoundTrip() {
         val work = Files.createTempDirectory(cache.toPath(), "codec-round-trip-").toFile()
         val raw = File(work, "input.f32")

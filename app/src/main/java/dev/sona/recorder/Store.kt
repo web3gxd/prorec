@@ -4,10 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import android.system.Os
+import android.system.StructStat
 import android.util.AtomicFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.zip.ZipEntry
@@ -17,6 +20,13 @@ import org.json.JSONObject
 typealias ExportProgress = (stage: String, done: Long, total: Long) -> Unit
 
 object Store {
+    // Keep only the versions the UI is already holding. Disk verification and crash
+    // recovery always go directly through parse(), independently of this list cache.
+    private class Row(val stat: StructStat, take: Take) : WeakReference<Take>(take) {
+        fun matches(current: StructStat) = stat.st_dev == current.st_dev && stat.st_ino == current.st_ino &&
+            stat.st_size == current.st_size && stat.st_mtim == current.st_mtim && stat.st_ctim == current.st_ctim
+    }
+    private val rows = mutableMapOf<File, Row>()
     private fun root(ctx:Context)=File(ctx.filesDir,"takes").apply{ mkdirs() }
     private fun folder(ctx:Context,id:String)=File(root(ctx),id).apply{ mkdirs() }
     private fun meta(ctx:Context,id:String)=File(folder(ctx,id),"take.json")
@@ -28,7 +38,8 @@ object Store {
         return Take(SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.US).format(now) + "_" + kotlin.random.Random.nextInt(100000,1000000),
             SimpleDateFormat("d MMMM · HH:mm:ss", Locale.forLanguageTag("ru")).format(now), c)
     }
-    private fun write(path:File,t:Take) {
+    @Synchronized private fun write(path:File,t:Take) {
+        rows.remove(path)
         val file=AtomicFile(path)
         val out=file.startWrite()
         try {
@@ -40,11 +51,25 @@ object Store {
         }
     }
     fun checkpoint(ctx:Context,t:Take)=write(capture(ctx,t.id).journal,t)
-    private fun parse(file:File)=runCatching {
+    @Synchronized private fun parse(file:File)=runCatching {
         Take.parse(JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8)))
     }.getOrNull()
-    fun list(ctx:Context):List<Take> = root(ctx).listFiles().orEmpty().filter{it.isDirectory}
-        .mapNotNull { dir -> parse(File(dir,"take.json"))?.takeIf { it.id == dir.name } }.sortedByDescending{it.created}
+
+    @Synchronized private fun readRow(dir: File): Take? {
+        val file = File(dir, "take.json")
+        val backup = File(dir, "take.json.bak").exists()
+        val stamp = if (backup) null else runCatching { Os.stat(file.path) }.getOrNull()
+        if (stamp != null) rows[file]?.takeIf { it.matches(stamp) }?.get()?.let { return it }
+        val take = parse(file)?.takeIf { it.id == dir.name } ?: return null
+        if (stamp != null) rows[file] = Row(stamp, take) else rows.remove(file)
+        return take
+    }
+
+    fun list(ctx: Context): List<Take> {
+        synchronized(this) { rows.entries.removeAll { it.value.get() == null } }
+        return root(ctx).listFiles().orEmpty().filter { it.isDirectory }
+            .mapNotNull(::readRow).sortedByDescending { it.created }
+    }
     private fun local(ctx:Context,t:Take)=capture(ctx,t.id).audio(t)
     fun original(ctx:Context,t:Take):Uri = if(local(ctx,t).isFile) Uri.fromFile(local(ctx,t)) else t.media.toUri()
     fun update(ctx: Context, t: Take) {

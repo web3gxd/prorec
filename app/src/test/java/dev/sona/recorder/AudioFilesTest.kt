@@ -13,6 +13,25 @@ import org.junit.rules.TemporaryFolder
 class AudioFilesTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun integerPcmHandlesHalfwayValuesSymmetricallyWithoutDcBias() {
+        for (bits in listOf(16, 24)) {
+            val scale = (1 shl (bits - 1)).toFloat()
+            val input = floatArrayOf(-4.5f, -3.5f, -2.5f, -1.5f, -.5f, .5f, 1.5f, 2.5f, 3.5f, 4.5f)
+            val raw = folder.newFile("half$bits.f32")
+            val encoded = folder.newFile("half$bits.wav")
+            val decoded = folder.newFile("decoded$bits.f32")
+            val bytes = ByteBuffer.allocate(input.size * 4).order(LITTLE_ENDIAN)
+            input.forEach { bytes.putFloat(it / scale) }
+            raw.writeBytes(bytes.array())
+            AudioFiles.encode(raw, encoded, "WAV$bits", 48000, 1)
+            AudioFiles.decode(encoded, decoded)
+            val pcm = ByteBuffer.wrap(decoded.readBytes()).order(LITTLE_ENDIAN)
+            val actual = IntArray(input.size) { (pcm.float * scale).toInt() }
+            assertArrayEquals(intArrayOf(-4,-4,-2,-2,0,0,2,2,4,4), actual)
+            assertEquals(0, actual.sum())
+        }
+    }
+
     @Test fun wavFormatsPreservePrecisionLayoutAndOddPadding() {
         val source = folder.newFile("source.f32")
         val target = folder.newFile("output.wav")

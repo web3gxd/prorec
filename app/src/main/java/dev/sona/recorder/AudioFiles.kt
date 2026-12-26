@@ -13,10 +13,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import kotlin.math.roundToInt
+import kotlin.math.round
 
 object AudioFiles {
     private const val BLOCK = 8192
+    private const val PCM24_SCALE = 1 shl 23
     private const val FLAC = MediaFormat.MIMETYPE_AUDIO_FLAC
     private const val EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM
 
@@ -74,6 +75,11 @@ object AudioFiles {
                     pump(codec, spec, { buf, info ->
                         info.presentationTimeUs = (frames - remaining) * 1_000_000L / rate
                         val n = pull(buf.capacity() / 4)
+                        // Supply exact 24-bit values so a codec's halfway rounding policy cannot
+                        // change the PCM relative to WAV24. Each value is representable in float32.
+                        for (i in 0 until n) {
+                            samples[i] = quantize(samples[i], PCM24_SCALE) / PCM24_SCALE.toFloat()
+                        }
                         buf.order(LITTLE_ENDIAN).asFloatBuffer().put(samples, 0, n)
                         info.size = n * 4
                         if (remaining == 0L) info.flags = EOS
@@ -96,7 +102,7 @@ object AudioFiles {
                             32 -> { floats.position(0); floats.put(samples, 0, n) }
                             16 -> for (i in 0 until n) data.putShort(quantize(samples[i], 32768).toShort())
                             24 -> for (i in 0 until n) {
-                                val v = quantize(samples[i], 8388608)
+                                val v = quantize(samples[i], PCM24_SCALE)
                                 data.putShort(v.toShort())
                                 data.put((v shr 16).toByte())
                             }
@@ -258,8 +264,9 @@ object AudioFiles {
         }
     }
 
+    // Round half to even for unbiased conversion of equal positive and negative samples.
     private fun quantize(sample: Float, scale: Int) =
-        (sample * scale).roundToInt().coerceIn(-scale, scale - 1)
+        round(sample * scale).toInt().coerceIn(-scale, scale - 1)
 
     /** Exactly 94 bytes, so an in-progress RIFF recording can become RF64 in place. */
     fun waveCaptureHeader(rate: Int, channels: Int, frames: Long): ByteArray {
