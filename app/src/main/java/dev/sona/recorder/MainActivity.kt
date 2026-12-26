@@ -1,0 +1,201 @@
+package dev.sona.recorder
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.*
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import kotlin.math.*
+
+class MainActivity:ComponentActivity(){
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.decorView.isSoundEffectsEnabled=false
+        if(!initialized){
+            initialized=true
+            val prefs=getSharedPreferences("sona",0)
+            Session.config.value=runCatching{Config.parse(JSONObject(prefs.getString("config","")!!))}.getOrDefault(Config())
+            val ctx=applicationContext
+            Session.busy.value=true
+            Session.tasks.launch {
+                try {
+                    File(ctx.cacheDir,"share").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000L}?.forEach{it.deleteRecursively()}
+                    if(Session.live.value==null)Store.recover(ctx)
+                } finally { Session.busy.value=false }
+            }
+        }
+        setContent{
+            val prefs=remember{getSharedPreferences("sona",0)}
+            var mode by remember{mutableIntStateOf(prefs.getInt("mode",0))}
+            val dark=mode==2 || mode==0 && isSystemInDarkTheme()
+            val colors=if(dark) darkColorScheme(
+                background=Color(0xff141219),surface=Color(0xff1d1a23),surfaceContainer=Color(0xff282431),
+                surfaceContainerHigh=Color(0xff332d40),surfaceContainerHighest=Color(0xff40394c),surfaceVariant=Color(0xff383142),
+                primary=Color(0xffcfbaff),onPrimary=Color(0xff361769),primaryContainer=Color(0xff503883),
+                onPrimaryContainer=Color(0xffefe4ff),secondaryContainer=Color(0xff3d374b),
+                onSecondaryContainer=Color(0xffeee6fa),onBackground=Color(0xfff6f0ff),onSurface=Color(0xfff6f0ff),
+                onSurfaceVariant=Color(0xffc7bed4),tertiary=Color(0xff8fe3ce),error=Color(0xffffa28e))
+            else lightColorScheme(background=Color(0xfff6f3fb),surface=Color(0xfffefbff),
+                surfaceContainer=Color(0xffede8f6),surfaceContainerHigh=Color(0xffe6dff0),
+                surfaceContainerHighest=Color(0xffe0d9eb),surfaceVariant=Color(0xffebe6f4),primary=Color(0xff6441ae),
+                primaryContainer=Color(0xffe9ddff),onPrimaryContainer=Color(0xff422573),
+                onBackground=Color(0xff211d2b),onSurface=Color(0xff211d2b),onSurfaceVariant=Color(0xff62596f),
+                tertiary=Color(0xff006b5d),error=Color(0xffa5311c))
+            SideEffect { androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply {
+                isAppearanceLightStatusBars=!dark
+                isAppearanceLightNavigationBars=!dark
+            }}
+            MaterialTheme(colorScheme=colors) {
+                Surface(Modifier.fillMaxSize(),color=colors.background,contentColor=colors.onBackground) {
+                    Prorec(mode){mode=it;prefs.edit().putInt("mode",it).apply()}
+                }
+            }
+        }
+    }
+    companion object {private var initialized=false}
+}
+
+fun setConfig(ctx:Context,c:Config){
+    Session.config.value=c
+    ctx.getSharedPreferences("sona",0).edit().putString("config",c.json().toString()).apply()
+}
+fun command(ctx:Context,action:String,block:Intent.()->Unit={}){
+    val i=Intent(ctx,Capture::class.java).setAction(action).apply(block)
+    if(action=="start")ctx.startForegroundService(i) else ctx.startService(i)
+}
+
+@Composable
+private fun Prorec(mode:Int,theme:(Int)->Unit) {
+    val context=LocalContext.current
+    val c by Session.config.collectAsState()
+    val live by Session.live.collectAsState()
+    val busy by Session.busy.collectAsState()
+    val starting by Session.starting.collectAsState()
+    val status by Session.status.collectAsState()
+    val revision by Session.revision.collectAsState()
+    var page by rememberSaveable { mutableStateOf("rec") }
+    var modal by remember { mutableStateOf("") }
+    var markAt by remember { mutableLongStateOf(0L) }
+    var chosen by rememberSaveable{mutableStateOf("")}
+    var takes by remember { mutableStateOf(emptyList<Take>()) }
+    LaunchedEffect(revision){ takes=withContext(Dispatchers.IO){Store.list(context)} }
+    LaunchedEffect(status,busy){if(!busy&&status.isNotEmpty()){delay(4100);Session.status.compareAndSet(status,"")}}
+    LaunchedEffect(live!=null){if(live!=null){page="rec";chosen=""}}
+    var pending by rememberSaveable{mutableStateOf("")}
+    fun launch(action:String){
+        if(Session.busy.value||Session.live.value!=null||Session.starting.value)return
+        if(action=="test")modal="test"
+        else if(Session.starting.compareAndSet(false,true)){
+            try { command(context,"start") }
+            catch (_:Exception) {
+                Session.starting.value=false
+                Session.status.value="Не удалось начать запись. Проверь доступ к микрофону"
+            }
+        }
+    }
+    val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
+        if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)launch(pending)
+        else Session.status.value="Для записи разреши доступ к микрофону в настройках prorec"
+    }
+    fun begin(action:String){
+        if(busy||starting||live!=null)return
+        val missing=mutableListOf<String>()
+        if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)missing+=Manifest.permission.RECORD_AUDIO
+        if(Build.VERSION.SDK_INT>=33&&context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&
+            !context.getSharedPreferences("sona",0).getBoolean("asked",false)) {
+            missing+=Manifest.permission.POST_NOTIFICATIONS
+            context.getSharedPreferences("sona",0).edit().putBoolean("asked",true).apply()
+        }
+        if(missing.isNotEmpty()){pending=action;request.launch(missing.toTypedArray())}else launch(action)
+    }
+    val selected=takes.find{it.id==chosen}
+    BackHandler(enabled=page!="rec"&&modal.isEmpty()) {if(chosen.isNotEmpty())chosen="" else page="rec"}
+    Box(Modifier.fillMaxSize().safeDrawingPadding()){
+        if(page=="library"&&selected!=null) Detail(selected,{chosen=""})
+        else if(page=="library") Library(takes,{page="rec"},{chosen=it.id})
+        else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,{ target->
+            if(starting)return@Recorder
+            when(target){
+                "mark"->{markAt=Session.live.value?.take?.frames?:0L; modal="mark"}
+                "start","test"->begin(target)
+                "library"->page="library"
+                "recent"->{chosen=takes.firstOrNull()?.id?:"";page="library"}
+                else->modal=target
+            }
+        })
+        if(status.isNotBlank()&&live==null&&page=="library"&&!status.startsWith("Сохранено · "))Surface(Modifier.align(Alignment.BottomCenter).padding(10.dp).clickable{Session.status.value=""},
+            shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.inverseSurface,contentColor=MaterialTheme.colorScheme.inverseOnSurface,shadowElevation=4.dp){
+            Text(status,Modifier.padding(horizontal=18.dp,vertical=12.dp),fontSize=14.sp)
+        }
+    }
+    val close={modal=""}
+    when(modal){
+        "preset"->PresetSheet(c.recipe,{setConfig(context,c.copy(recipe=it));modal=""},close)
+        "test"->TestInput(c,close)
+        "mark"->if(live!=null)MarkEditor({kind,text->command(context,"mark"){putExtra("frame",markAt);putExtra("kind",kind);putExtra("label",text)};modal=""},close) else LaunchedEffect(Unit){close()}
+        "input","format","settings"->Settings(c,modal,mode,theme,close)
+    }
+}
+
+@Composable fun CircleAction(icon:String,desc:String,onClick:()->Unit,
+                            fill:Color=MaterialTheme.colorScheme.surfaceContainer,
+                            tint:Color=MaterialTheme.colorScheme.onSurface,diameter:Int=48,size:Int=24){
+    Box(Modifier.size(diameter.dp).clip(CircleShape).background(fill).clickable(onClickLabel=desc,onClick=onClick)
+        .semantics{contentDescription=desc;role=Role.Button},contentAlignment=Alignment.Center){ Glyph(icon,size,tint) }
+}
+@Composable fun Header(title:String,back:()->Unit,extra:@Composable RowScope.()->Unit={}){
+    Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        CircleAction("arrow-left","Назад",back)
+        Text(title,Modifier.weight(1f),fontSize=26.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-.8).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+        extra()
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun Sheet(title:String,close:()->Unit,content:@Composable ColumnScope.()->Unit){
+    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        shape=RoundedCornerShape(topStart=34.dp,topEnd=34.dp),containerColor=MaterialTheme.colorScheme.surface,
+        dragHandle={BottomSheetDefaults.DragHandle(Modifier.padding(0.dp))}){
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=26.dp).imePadding(),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(title,Modifier.weight(1f),fontSize=25.sp,letterSpacing=(-.7).sp,fontWeight=FontWeight.SemiBold)
+                CircleAction("close-circle","Закрыть",close)
+            }
+            content()
+        }
+    }
+}
+fun clock(ms:Long):String {
+    val s=ms/1000
+    return if(s>=3600)"%d:%02d:%02d".format(Locale.US,s/3600,s/60%60,s%60)
+    else "%02d:%02d".format(Locale.US,s/60,s%60)
+}
+fun gainText(db:Float)=if(abs(db)<.05) "0 дБ" else "%+.1f дБ".format(Locale.US,db).replace(".0 "," ")
+fun db(v:Float)=20f*log10(v.coerceAtLeast(0.00001f))
+fun Config.hz()=if(rate==44100)"44,1 кГц" else "${rate/1000} кГц"
+fun Config.short()=when(format){"WAV32"->"WAV 32F";"WAV24"->"WAV 24";"WAV16"->"WAV 16";else->"FLAC"}
+fun Config.channel()=if(channels==1)"Моно" else "Стерео"

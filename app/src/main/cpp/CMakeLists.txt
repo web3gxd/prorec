@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(sona_flac LANGUAGES C)
+add_library(sona_flac SHARED decode.c)
+target_compile_definitions(sona_flac PRIVATE _FILE_OFFSET_BITS=64)
+target_link_options(sona_flac PRIVATE "-Wl,-z,max-page-size=16384")

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="464" height="108" viewBox="0 0 464 108" role="img" aria-labelledby="name">
+  <title id="name">prorec</title>
+  <defs><linearGradient id="plum" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#403066"/><stop offset="1" stop-color="#181222"/></linearGradient></defs>
+  <rect width="108" height="108" rx="31" fill="url(#plum)"/>
+  <g transform="rotate(-12 54 54)">
+    <g fill="#C5AEFF"><rect x="27" y="46.5" width="9" height="17" rx="4.5"/><rect x="38.25" y="31.5" width="9" height="40" rx="4.5"/></g>
+    <g fill="#F4EBFF"><rect x="49.5" y="39.5" width="9" height="40" rx="4.5"/><rect x="60.75" y="48.5" width="9" height="19" rx="4.5"/><rect x="72" y="46.5" width="9" height="14" rx="4.5"/></g>
+    <circle cx="65.25" cy="36.5" r="7" fill="#FF875E"/>
+  </g>
+  <g transform="translate(134 6)" color="#F6F0FF"><g fill="none" stroke="currentColor" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 84V16M7 40a23.5 23.5 0 1 1 47 0 23.5 23.5 0 1 1-47 0Z"/>
+    <path d="M73 63V16M73 39Q73 16 94 16"/>
+    <circle cx="129" cy="40" r="23.5"/>
+    <path d="M172 63V16M172 39Q172 16 193 16"/>
+    <path d="M248 57Q240 64 229 64C214 64 204 54 204 40C204 26 214 16 228 16C242 16 251 27 251 40H206"/>
+    <path d="M309 23C304 18 299 16 292 16A24 24 0 1 0 292 64C299 64 304 62 309 57"/>
+  </g></g>
+</svg>

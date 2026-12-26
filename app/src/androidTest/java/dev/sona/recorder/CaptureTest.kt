@@ -1,0 +1,164 @@
+package dev.sona.recorder
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder.LITTLE_ENDIAN
+import kotlin.math.abs
+import kotlin.math.sqrt
+import org.json.JSONObject
+import org.junit.Test
+
+class CaptureTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val root = File(context.filesDir, "takes")
+
+    private fun report(message: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("stream", "\nSONA_TEST $message\n") })
+    }
+
+    private fun awaitState(step: String, condition: () -> Boolean) {
+        val until = SystemClock.elapsedRealtime() + 15000
+        while (!condition()) {
+            check(SystemClock.elapsedRealtime() < until) { "Timeout: $step" }
+            Thread.sleep(25)
+        }
+    }
+
+    private fun send(action: String, extras: Intent.() -> Unit = {}) {
+        val intent = Intent(context, Capture::class.java).setAction(action).apply(extras)
+        if (action == "start") context.startForegroundService(intent) else context.startService(intent)
+    }
+
+    @Test fun recordBoth() {
+        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        }
+        check(Session.live.value == null && !Session.busy.value)
+        check(root.listFiles().orEmpty().none { File(it, "pending.json").exists() }) { "Pending take" }
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        instrumentation.waitForIdleSync()
+        val previous = Session.config.value
+        val status = Session.status.value
+        try {
+            awaitState("activity") { activity.hasWindowFocus() && !Session.busy.value }
+            for (format in listOf("WAV32", "FLAC")) verify(format)
+            // Exercise the real built-in fallback without needing a USB receiver.
+            for (rate in listOf(44100, 96000)) {
+                val config = Config(rate=rate, channels=2, deviceId=Int.MAX_VALUE, deviceName="USB · SONA test")
+                Mic(context,config).use { mic ->
+                    mic.start()
+                    val samples=FloatArray(rate/50)
+                    var total=0
+                    awaitState("fallback at $rate") {
+                        val count=mic.read(samples)
+                        check(count>=0 && count%2==0)
+                        total+=count
+                        total>=rate
+                    }
+                    mic.refresh()
+                    check(mic.actual?.type==android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC)
+                    check(mic.warning.isNotEmpty())
+                    report("Absent receiver · "+mic.info.replace("\n"," / "))
+                }
+            }
+        } finally {
+            Session.config.value = previous
+            Session.status.value = status
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun verify(format: String) {
+        check(Session.live.value == null && !Session.busy.value)
+        val before = root.list().orEmpty().toSet()
+        val config = Config(format = format, folder = "")
+        val rate = config.rate
+        Session.config.value = config
+        var id: String? = null
+        try {
+            send("start")
+            awaitState("microphone") { Session.live.value != null }
+            val first = checkNotNull(Session.live.value).take
+            check(first.config == config && first.id !in before && first.id.matches(Regex("[0-9_]{10,30}")))
+            id = first.id
+            val dir = File(root, id)
+            check(dir.canonicalFile.parentFile == root.canonicalFile)
+            awaitState("frames") { (Session.live.value?.take?.frames ?: 0L) >= rate }
+            send("gain") { putExtra("db", -6f) }
+            awaitState("gain") { Session.live.value?.gain == -6f }
+            awaitState("waveform") {
+                Session.live.value?.let { it.take.frames >= rate * 1.6 && it.wave.any { p -> p > 0f } } == true
+            }
+            send("pause")
+            awaitState("pause") { Session.live.value?.paused == true }
+            val pausedAt = checkNotNull(Session.live.value).take.frames
+            Thread.sleep(450)
+            val prefix = File(dir, "capture.f32").readBytes()
+            check(prefix.size.toLong() == pausedAt * 4 && Session.live.value?.take?.frames == pausedAt)
+            send("pause")
+            awaitState("resume") { (Session.live.value?.take?.frames ?: 0L) > pausedAt + rate / 3 }
+            send("mark") { putExtra("kind", "sync"); putExtra("label", "Проверка SONA") }
+            awaitState("mark") { Session.live.value?.take?.marks?.any { it.kind == "sync" } == true }
+            send("mark") { putExtra("kind", "good"); putExtra("frame", pausedAt - 1000); putExtra("label", "Важная фраза") }
+            awaitState("second segment") { (Session.live.value?.take?.frames ?: 0L) >= pausedAt + rate }
+            send("stop")
+            awaitState("save") { Session.live.value == null && !Session.busy.value }
+
+            val meta = File(dir, "take.json")
+            val take = Take.parse(JSONObject(meta.readText()))
+            check(take.id == id && take.config.format == format && take.config.folder.isEmpty())
+            check(take.peaks.isNotEmpty() && take.peaks.all { it in 0f..1f })
+            check(take.input.isNotBlank() && take.info.isNotBlank())
+            val gain = take.gains.single { it.db == -6f }
+            val mark = take.marks.single { it.kind == "sync" }
+            check(take.marks.single { it.kind == "good" }.frame == pausedAt - 1000)
+            check(take.marks == take.marks.sortedBy { it.frame })
+            check(gain.frame in 1 until pausedAt && mark.frame in (pausedAt + 1) until take.frames)
+            check(mark.label == "Проверка SONA")
+            val audio = File(dir, take.basename + "." + take.ext)
+            val decoded = File.createTempFile("check-", ".f32", dir)
+            try {
+                AudioFiles.decode(audio, decoded)
+                check(decoded.length() == 4L * take.frames)
+                val source = ByteBuffer.wrap(prefix).order(LITTLE_ENDIAN).asFloatBuffer()
+                val actual = ByteBuffer.wrap(decoded.readBytes()).order(LITTLE_ENDIAN).asFloatBuffer()
+                val tolerance = if (format == "WAV32") 0f else 2f / 8388608
+                var peak = 0f
+                var power = 0.0
+                while (actual.hasRemaining()) {
+                    val sample = actual.get()
+                    check(sample.isFinite())
+                    if (source.hasRemaining()) check(abs(sample - source.get()) <= tolerance) { "Source changed" }
+                    peak = maxOf(peak, abs(sample))
+                    power += sample.toDouble() * sample
+                }
+                check(peak > 0f && power > 0.0)
+                report("$format Hz=$rate frames=${take.frames} gainAt=${gain.frame} pausedAt=$pausedAt " +
+                    "markAt=${mark.frame} bytes=${audio.length()} peak=$peak rms=${sqrt(power / take.frames)} " +
+                    take.info.replace("\n", " / "))
+            } finally {
+                decoded.delete()
+            }
+            check(audio.delete() && meta.delete() && dir.delete()) { "Test cleanup failed" }
+            Session.revision.value++
+        } catch (e: Throwable) {
+            if (id != null && Session.live.value?.take?.id == id) {
+                send("stop")
+                awaitState("abort") { Session.live.value == null && !Session.busy.value }
+            }
+            report("FAILED $format testId=${id ?: "none"}")
+            throw e
+        }
+    }
+}

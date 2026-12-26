@@ -1,0 +1,9 @@
+<resources>
+<style name="Theme.Sona" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#15131C</item>
+    <item name="android:fontFamily">sans</item>
+    <item name="android:soundEffectsEnabled">false</item>
+    <item name="android:colorAccent">#C5ADFF</item>
+    <item name="android:windowNoTitle">true</item>
+</style>
+</resources>
