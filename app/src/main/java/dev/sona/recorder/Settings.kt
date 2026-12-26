@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder.AudioSource
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.activity.compose.LocalActivity
@@ -181,7 +182,7 @@ private fun Storage(c: Config) {
     var note by remember { mutableStateOf("") }
     val location by produceState("Проверяем доступ…", c.folder) {
         value = if (c.folder.isBlank()) "В приложении prorec" else withContext(Dispatchers.IO) {
-            runCatching { folderLabel(ctx, Uri.parse(c.folder), true) }.getOrElse { "Папка недоступна" }
+            runCatching { folderLabel(ctx, c.folder.toUri(), true) }.getOrElse { "Папка недоступна" }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->

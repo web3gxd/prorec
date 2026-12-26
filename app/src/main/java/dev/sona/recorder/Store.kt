@@ -139,8 +139,7 @@ object Store {
         val dir = File(ctx.cacheDir, "share/" + UUID.randomUUID())
         check(dir.mkdirs()) { "Нет места для экспорта" }
         val extension = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
-        val base = t.title.replace(Regex("[^А-Яа-яЁёA-Za-z0-9 _.-]"), "_")
-            .take(60).trim { it == ' ' || it == '.' }.ifBlank { t.basename }
+        val base = exportBasename(t.title, t.basename)
         val file = File(dir, base + (if (processed) "_mix" else "") + "." + extension)
         try {
             return withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->

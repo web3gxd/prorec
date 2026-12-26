@@ -2,7 +2,7 @@
 
 ## Solar
 
-Иконки интерфейса — [Solar Icon Set](https://www.figma.com/community/file/1166831539721848736), автор 480 Design, лицензия [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). Подборка получена через [Iconify](https://icon-sets.iconify.design/solar/) из пакета `@iconify-json/solar` 1.2.18. SVG переведены в Android VectorDrawable, цвет адаптирован под темы приложения. Иконка запуска и условные обозначения эффектов нарисованы отдельно для prorec.
+Иконки интерфейса — [Solar Icon Set](https://www.figma.com/community/file/1166831539721848736), автор 480 Design, лицензия [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). Подборка получена через [Iconify](https://icon-sets.iconify.design/solar/) из пакета `@iconify-json/solar` 1.2.18. SVG переведены в Android VectorDrawable, цвет адаптирован под темы приложения. Для двух крупных векторов координаты округлены до сотых, внешний контур шестерёнки разделён на участки. Иконка запуска и условные обозначения эффектов нарисованы отдельно для prorec.
 
 ## dr_flac
 

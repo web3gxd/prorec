@@ -1,5 +1,7 @@
 package dev.sona.recorder
 
+import androidx.core.content.edit
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -147,7 +149,7 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
     }
     fun storeLibrary(updated: List<Recipe>) {
         saved = updated
-        prefs.edit().putString("library", JSONArray(updated.map { it.json() }).toString()).apply()
+        prefs.edit { putString("library", JSONArray(updated.map { it.json() }).toString()) }
     }
     val c = MaterialTheme.colorScheme
     val style = MaterialTheme.typography

@@ -184,7 +184,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                     "30", "48", "50", "59.94", "59.94 DF", "60"), !busy, Modifier.weight(.44f)) { speed = it }
                 OutlinedTextField(
                     value = digits, onValueChange = { digits = it.filter { ch -> ch in '0'..'9' }.take(8) },
-                    label = { Text("Старт клипа") }, singleLine = true, enabled = !busy,
+                    label = { Text("Старт EDL") }, singleLine = true, enabled = !busy,
                     modifier = Modifier.weight(.56f), isError = !valid, shape = RoundedCornerShape(18.dp),
                     visualTransformation = tcMask(drop),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
@@ -207,7 +207,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 Text(when {
                     t.marks.isEmpty() -> "В записи пока нет меток. Их можно добавить перед экспортом."
                     !automatic && autoCount == t.marks.size -> "В записи есть только автометки. Включи их, чтобы перенести в Resolve."
-                    else -> "Распакуй архив. Для меток клипа импортируй XML в Media Pool. Для меток таймлайна выбери Import → Timeline Markers from EDL."
+                    else -> "Распакуй архив. XML содержит метки клипа от начала аудио. Для таймлайна выбери Import → Timeline Markers from EDL. Старт EDL задаёт смещение только для таймлайна."
                 },
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }

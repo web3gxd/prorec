@@ -4,6 +4,12 @@ package dev.sona.recorder
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,181 +36,398 @@ fun markColor(kind:String)=when(kind){
 }
 
 @Composable
-fun Recorder(config:Config, live:Live?, busy:Boolean, last:Take?, status:String, starting:Boolean, action:(String)->Unit){
-    val ctx=LocalContext.current
-    val colors=MaterialTheme.colorScheme
-    val c=live?.take?.config?:config
-    val paused=live?.paused==true
-    val recording=live!=null
-    val shots=live?.take?.marks.orEmpty()
-    val seconds=remember(c.format,c.rate,c.channels,recording,busy) {
-        val bytesPerSample = if (c.format == "WAV32") 4 else 8
-        (ctx.filesDir.usableSpace-64L*1024*1024).coerceAtLeast(0)/(c.channels*c.rate*bytesPerSample)
+fun Recorder(
+    config: Config, live: Live?, busy: Boolean, last: Take?, status: String, starting: Boolean,
+    nameMarker: (Long) -> Unit, action: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val c = live?.take?.config ?: config
+    val recording = live != null
+    val marks = live?.take?.marks.orEmpty()
+    val userMarks = remember(marks) { marks.filterNot { it.kind == "auto" } }
+    var gain by remember(recording, c.gain) { mutableFloatStateOf(live?.gain ?: c.gain) }
+    fun change(db: Float) {
+        val next = (db * 2).roundToInt().coerceIn(-48, 48) * .5f
+        if (gain == next) return
+        gain = next
+        if (recording) command(context, "gain") { putExtra("db", next) }
+        else setConfig(context, c.copy(gain = next))
     }
-    var gain by remember(recording,c.gain){mutableFloatStateOf(live?.gain?:c.gain)}
-    var showMark by remember{mutableStateOf(false)}
-    LaunchedEffect(shots.size,recording){
-        if(shots.isNotEmpty()){
-            showMark=true
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= 560.dp && maxWidth > maxHeight * 1.25f
+        val short = maxHeight < 660.dp
+        val compact = maxHeight < 740.dp
+        val pad = if (compact || maxWidth < 360.dp) 12.dp else 18.dp
+        val buttonSize = when { short -> 68.dp; compact -> 78.dp; else -> 94.dp }
+        val high = maxHeight
+        val feedback = when {
+            live?.paused == true -> "Пауза"
+            recording -> "Идёт запись"
+            starting -> "Подключаю микрофон…"
+            status.isNotBlank() -> status
+            busy -> "Подготовка…"
+            else -> "Готов к записи"
+        }
+        val heading = @Composable { BrandHeader(recording, userMarks.size, compact, action) }
+        val clock = @Composable {
+            TimePanel(c, live, busy, feedback, compact, short) { action("format") }
+        }
+        val monitor = @Composable {
+            SignalPanel(c, live, busy, userMarks.lastOrNull(), high, compact, short) { action("test") }
+        }
+        val gainPanel = @Composable { GainPanel(c, live, gain, ::change) }
+        val controls = @Composable {
+            Transport(live, last, busy, buttonSize, short, nameMarker, action)
+        }
+        val options = @Composable {
+            if (live == null) Setup(c, action)
+            else CaptureMessage(live)
+        }
+        if (wide) {
+            Row(Modifier.widthIn(max = 1080.dp).fillMaxHeight().padding(horizontal = pad),
+                horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Column(Modifier.weight(.88f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    heading()
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        clock()
+                    }
+                    controls()
+                }
+                Column(Modifier.weight(1.12f).fillMaxHeight().verticalScroll(rememberScrollState())
+                    .heightIn(min = high).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                    monitor()
+                    gainPanel()
+                    options()
+                }
+            }
+        } else {
+            Column(Modifier.widthIn(max = 550.dp).fillMaxHeight().padding(horizontal = pad),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                heading()
+                val reserve = if (short) 86.dp else 132.dp
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = (high - buttonSize - reserve).coerceAtLeast(236.dp)),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
+                    clock()
+                    Spacer(Modifier.height(if (short) 5.dp else 9.dp))
+                    monitor()
+                    Spacer(Modifier.height(if (short) 5.dp else 9.dp))
+                    gainPanel()
+                    if (!recording) Spacer(Modifier.height(7.dp))
+                    options()
+                }
+                controls()
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandHeader(recording: Boolean, count: Int, compact: Boolean, action: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val side = if (compact) 27.dp else 30.dp
+    Row(Modifier.fillMaxWidth().padding(top = if (compact) 2.dp else 8.dp, bottom = if (compact) 3.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.launcher_fg), null, Modifier.size(side).clip(RoundedCornerShape(29))
+            .background(Brush.linearGradient(listOf(Color(0xff403066), Color(0xff181222)))))
+        Spacer(Modifier.width(side * (26f / 108)))
+        Icon(painterResource(R.drawable.prorec_type), "prorec", Modifier.width(side * (330f / 108)).height(side),
+            tint = colors.onBackground)
+        Spacer(Modifier.weight(1f))
+        if (recording) {
+            Surface(shape = CircleShape, color = colors.surfaceContainer) {
+                Row(Modifier.clearAndSetSemantics { contentDescription = "Ручных меток $count" }
+                    .padding(horizontal = 15.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Glyph("bookmark-bold", 16, colors.primary)
+                    Text(count.toString(), fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else {
+            CircleAction("music-library-2", "Записи", { action("library") })
+            Spacer(Modifier.width(8.dp))
+            CircleAction("settings", "Настройки", { action("settings") })
+        }
+    }
+}
+
+@Composable
+private fun TimePanel(c: Config, live: Live?, busy: Boolean, label: String,
+                      compact: Boolean, short: Boolean, format: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val ms = live?.take?.millis ?: 0L
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 310.dp || LocalDensity.current.fontScale > 1.25f
+        val base = when { short -> 44; ms >= 3600000 -> 50; compact -> 54; else -> 70 }
+        val factor = when { ms >= 360000000 -> 5.6f; ms >= 36000000 -> 5.0f; ms >= 3600000 -> 4.4f; else -> 3.65f }
+        val width = maxWidth
+        val size = with(LocalDensity.current) { minOf(base.toFloat(), (width / factor).toSp().value).sp }
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(9.dp).clip(CircleShape)
+                    .background(if (live != null && !live.paused) Coral else colors.tertiary))
+                Text(label, fontWeight = FontWeight.Medium, color = if (label.startsWith("Сохранено")) colors.tertiary
+                    else colors.onSurfaceVariant, fontSize = 15.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            Text(buildAnnotatedString {
+                append(clock(ms))
+                withStyle(SpanStyle(color = colors.primary, fontSize = .58.em, letterSpacing = (-.03).em)) {
+                    append(".%02d".format(Locale.US, ms / 10 % 100))
+                }
+            }, style = TextStyle(fontSize = size, fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum", letterSpacing = (-.04).em),
+                maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = if (short) 0.dp else 3.dp)
+                    .clearAndSetSemantics { contentDescription = "Длительность " + clock(ms) })
+            Row(Modifier.clip(CircleShape).background(colors.surfaceContainer)
+                .clickable(enabled = live == null && !busy, role = Role.Button, onClickLabel = "Формат", onClick = format)
+                .padding(horizontal = if (narrow) 11.dp else 15.dp, vertical = if (short) 6.dp else 9.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val sep = if (narrow) " · " else "   ·   "
+                Text(c.short() + sep + c.hz() + sep + c.channel(), Modifier.weight(1f, fill = false),
+                    color = colors.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center)
+                if (live == null) Glyph("alt-arrow-down", 15, colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, high: Dp,
+                        compact: Boolean, short: Boolean, test: () -> Unit) {
+    var showMark by remember { mutableStateOf(false) }
+    LaunchedEffect(lastMark) {
+        if (lastMark != null) {
+            showMark = true
             delay(1800)
-            showMark=false
-        }else showMark=false
+        }
+        showMark = false
     }
-    fun change(db:Float){
-        gain=(db*2).roundToInt().coerceIn(-48,48)*.5f
-        if(recording)command(ctx,"gain"){putExtra("db",gain)}
-        else setConfig(ctx,c.copy(gain=gain))
+    val shape = RoundedCornerShape(if (short) 24.dp else 31.dp)
+    val context = LocalContext.current
+    val space by produceState<Long?>(null, c.format, c.rate, c.channels, busy, live == null) {
+        if (live == null && !busy) {
+            val perSample = if (c.format == "WAV32") 4 else 8
+            value = withContext(Dispatchers.IO) {
+                val free = android.os.StatFs(context.filesDir.absolutePath).availableBytes
+                (free - 64L * 1024 * 1024).coerceAtLeast(0) / (c.channels * c.rate * perSample)
+            }
+        }
     }
-    BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
-        val compact=maxHeight<740.dp
-        val short=maxHeight<660.dp
-        val pad=if(compact)12.dp else 18.dp
-        val buttonSize=if(compact)78.dp else 94.dp
-        val bodyHeight=maxHeight
-        Column(Modifier.widthIn(max=550.dp).fillMaxHeight().padding(horizontal=pad),horizontalAlignment=Alignment.CenterHorizontally){
-            Row(Modifier.fillMaxWidth().padding(top=if(compact)4.dp else 10.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
-                Glyph("soundwave-bold",32,colors.primary)
-                Text("prorec",Modifier.padding(start=5.dp),fontSize=27.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=(-1.1).sp)
-                Spacer(Modifier.weight(1f))
-                if(recording){
-                    Surface(shape=CircleShape,color=colors.surfaceContainer){
-                        Row(Modifier.padding(horizontal=15.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                            Glyph("bookmark-bold",16,colors.primary);Text(shots.size.toString(),fontWeight=FontWeight.SemiBold)
-                        }
-                    }
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape)
+        .background(Brush.linearGradient(listOf(Color(0xff332844), Color(0xff211b30))))) {
+        val tight = maxWidth < 326.dp || LocalDensity.current.fontScale > 1.25f
+        val eventWidth = maxWidth * .45f
+        val largeText = LocalDensity.current.fontScale > 1.55f
+        val graphHeight = when {
+            short -> if (live != null) 50.dp else 61.dp
+            compact -> 74.dp
+            else -> (high * .137f).coerceIn(88.dp, 140.dp)
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = if (tight) 12.dp else 17.dp,
+            vertical = when { short -> 9.dp; compact -> 12.dp; else -> 16.dp })) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (!largeText) Glyph("microphone-3-bold", 18, Lilac)
+                val input = live?.take?.input?.ifBlank { "Подключение…" } ?: c.deviceName.ifBlank { "Автовыбор" }
+                Text(input, Modifier.weight(1f), fontSize = 14.sp, maxLines = if (largeText) 2 else 1,
+                    overflow = TextOverflow.Ellipsis, color = Color(0xfff3ecff), fontWeight = FontWeight.Medium)
+                if (live == null) {
+                    Text(if (tight) "Проверить" else "Проверить вход", Modifier.clip(CircleShape)
+                        .background(Color(0xff514364)).clickable(enabled = !busy, role = Role.Button, onClick = test)
+                        .padding(horizontal = 12.dp, vertical = if (short) 7.dp else 10.dp),
+                        color = Color(0xfff2e8ff), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 } else {
-                    CircleAction("music-library-2","Записи",{action("library")})
-                    Spacer(Modifier.width(8.dp))
-                    CircleAction("settings","Настройки",{action("settings")})
+                    val text = when {
+                        showMark && lastMark != null -> "✓ " + lastMark.label
+                        live.paused -> "Пауза"
+                        tight -> "dBFS"
+                        else -> "PEAK  ·  dBFS"
+                    }
+                    Text(text, color = if (live.paused || showMark) Mint else Lilac, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = eventWidth))
                 }
             }
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=(bodyHeight-buttonSize-132.dp).coerceAtLeast(280.dp)),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.SpaceEvenly){
-                Column(horizontalAlignment=Alignment.CenterHorizontally){
-                    val label=when{
-                        paused -> "Пауза"
-                        recording -> "Идёт запись"
-                        starting -> "Подключаю микрофон…"
-                        status.isNotBlank() -> status
-                        busy -> "Подготовка…"
-                        else -> "Готов к записи"
-                    }
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Box(Modifier.size(9.dp).clip(CircleShape).background(if(recording&&!paused)Coral else colors.tertiary))
-                        Text(label,fontWeight=FontWeight.Medium,color=if(label.startsWith("Сохранено"))colors.tertiary else colors.onSurfaceVariant,
-                            fontSize=15.sp,textAlign=TextAlign.Center,modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite})
-                    }
-                    val ms=live?.take?.millis?:0
-                    val base=if(compact)54 else if(ms>=3600000)50 else 70
-                    Text(buildAnnotatedString{
-                        append(clock(ms))
-                        withStyle(SpanStyle(color=colors.primary,fontSize=(base*.58).sp,letterSpacing=(-1.5).sp)){
-                            append(".%02d".format(Locale.US,ms/10%100))
-                        }
-                    },style=TextStyle(fontSize=base.sp,fontWeight=FontWeight.Medium,fontFeatureSettings="tnum",letterSpacing=(-2.8).sp),
-                        maxLines=1,softWrap=false,modifier=Modifier.padding(vertical=3.dp))
-                    Row(Modifier.clip(CircleShape).background(colors.surfaceContainer).clickable(enabled=!recording&&!busy){action("format")}.padding(horizontal=15.dp,vertical=9.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Text(c.short()+"   ·   "+c.hz()+"   ·   "+c.channel(),color=colors.onSurfaceVariant,fontSize=13.sp,fontWeight=FontWeight.Medium)
-                        if(!recording)Glyph("alt-arrow-down",15,colors.onSurfaceVariant)
-                    }
+            val graph = Modifier.padding(vertical = if (short) 3.dp else 6.dp).fillMaxWidth().height(graphHeight)
+            if (live != null) {
+                Wave(live.wave, graph, live = true, marks = live.take.marks, end = live.take.frames, rate = c.rate)
+                key(live.paused) {
+                    Meter("Вход", live.peak)
+                    Spacer(Modifier.height(2.dp))
+                    Meter("Выход", live.out)
                 }
-                Spacer(Modifier.height(10.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(31.dp)).background(Brush.linearGradient(listOf(Color(0xff332844),Color(0xff211b30)))).padding(horizontal=17.dp,vertical=if(compact)12.dp else 17.dp)){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                        Glyph("microphone-3-bold",18,Lilac)
-                        Text(if(recording)live!!.take.input.ifBlank{"Подключение…"} else c.deviceName.ifBlank{"Автовыбор"},
-                            Modifier.weight(1f),fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=Color(0xfff3ecff),fontWeight=FontWeight.Medium)
-                        if(!recording){
-                            Text("Проверить вход",Modifier.clip(CircleShape).background(Color(0xff514364)).clickable(enabled=!busy){action("test")}.padding(horizontal=12.dp,vertical=9.dp),color=Color(0xfff2e8ff),fontSize=12.sp,fontWeight=FontWeight.Medium)
-                        }else Text(if(showMark&&shots.isNotEmpty())"✓ "+shots.last().label else if(paused)"Пауза" else "PEAK  ·  dBFS",
-                            color=if(paused||showMark)Mint else Lilac,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=156.dp))
-                    }
-                    val graph=Modifier.padding(vertical=6.dp).fillMaxWidth().height(if(compact)74.dp else (bodyHeight*.137f).coerceIn(88.dp,140.dp))
-                    if(recording)Wave(live!!.wave,graph,live=true,marks=shots,end=live.take.frames,rate=c.rate) else Ribbon(graph)
-                    if(recording){
-                        Meter("Вход",live!!.peak)
-                        Meter("Выход",live.out)
-                    }else{
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                            Text("Доступно ≈ ${seconds/3600} ч ${seconds/60%60} мин",fontSize=12.sp,color=Color(0xffd0c4e3))
-                            Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
-                                Glyph("shield-check",16,if(c.protect&&!c.recipe.bypass)Mint else Lilac)
-                                Text(if(c.protect&&!c.recipe.bypass)"Автозащита" else "Вручную",color=if(c.protect&&!c.recipe.bypass)Mint else Lilac,fontSize=12.sp)
-                            }
-                        }
-                    }
+            } else {
+                Ribbon(graph)
+                val seconds = space
+                val time = if (seconds == null) "Оценка места…" else when {
+                    seconds < 60 -> "Меньше минуты"
+                    seconds < 3600 -> "≈ ${seconds / 60} мин"
+                    else -> "≈ ${seconds / 3600} ч ${seconds / 60 % 60} мин"
                 }
-                Spacer(Modifier.height(7.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainer).padding(horizontal=14.dp,vertical=9.dp)){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(c.recipe.bypass)"Оригинал · gain выключен" else "Усиление",fontWeight=FontWeight.SemiBold,fontSize=15.sp)
-                        Spacer(Modifier.weight(1f))
-                        if(!c.recipe.bypass) {
-                            if(live!=null&&live.autoDb<-.05f)Text("Авто "+gainText(live.autoDb)+"   ",fontSize=12.sp,color=colors.error)
-                            Text(gainText(gain),color=colors.primary,fontWeight=FontWeight.Bold,fontSize=17.sp)
-                        }
-                    }
-                    if(!c.recipe.bypass)GainControl(gain,::change)
-                    else Text("Обработка отключена",color=colors.onSurfaceVariant,fontSize=13.sp,modifier=Modifier.padding(6.dp))
-                }
-                if(recording){
-                    val problem=live!!.message
-                    Text(problem.ifBlank { "${c.recipe.name}   ·   "+if(c.protect&&!c.recipe.bypass)"Автозащита включена" else "Ручной режим" },
-                        modifier=Modifier.padding(vertical=6.dp).semantics{liveRegion=LiveRegionMode.Polite},color=if(problem.isEmpty())colors.onSurfaceVariant else colors.error,
-                        fontSize=14.sp,maxLines=2,textAlign=TextAlign.Center,fontWeight=FontWeight.Medium)
-                } else {
-                    Spacer(Modifier.height(7.dp))
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        Choice("microphone-3","Микрофон",c.deviceName.ifBlank{"Автовыбор"},Modifier.weight(1f),false){action("input")}
-                        Choice("tuning-2","Обработка",c.recipe.name,Modifier.weight(1f),true){action("preset")}
-                    }
+                val protected = c.protect && !c.recipe.bypass
+                val tint = if (protected) Mint else Lilac
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (tight || seconds == null || seconds < 60) time else "Доступно $time", Modifier.weight(1f),
+                        fontSize = 12.sp, color = if (seconds != null && seconds < 60) Coral else Color(0xffd0c4e3))
+                    Glyph("shield-check", 16, tint)
+                    Text(if (protected) "Автозащита" else "Вручную", color = tint, fontSize = 12.sp)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth().height(buttonSize+12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly){
-                if(recording){
-                    ActionTile("bookmark-bold","Метка",{command(ctx,"mark"){putExtra("frame",Session.latestFrame)}},{action("mark")})
-                }else Spacer(Modifier.width(78.dp))
-                val corner by animateDpAsState(if(recording)28.dp else 56.dp,spring(dampingRatio=.66f,stiffness=450f),label="record")
-                Box(Modifier.size(buttonSize+10.dp).border(2.dp,Coral.copy(alpha=.65f),RoundedCornerShape(corner+4.dp)).padding(5.dp)
-                    .clip(RoundedCornerShape(corner)).background(Coral).clickable(enabled=!busy){if(recording)command(ctx,"stop")else action("start")}
-                    .semantics{contentDescription=if(recording)"Стоп" else "Начать запись";role=Role.Button},contentAlignment=Alignment.Center){
-                    if(busy) CircularProgressIndicator(Modifier.size(32.dp),color=Ink)
-                    else if(recording)Box(Modifier.size(30.dp).background(Color(0xff4c1a10),RoundedCornerShape(7.dp)))
-                    else Glyph("microphone-3-bold",42,Color(0xff4c1a10))
-                }
-                if(recording)ActionTile(if(paused)"play-bold" else "pause-bold",if(paused)"Дальше" else "Пауза",{command(ctx,"pause")})
-                else Spacer(Modifier.width(78.dp))
-            }
-            if(!short){
-                if(recording)Text("Удерживай метку, чтобы выбрать тип",color=colors.onSurfaceVariant,fontSize=12.sp,modifier=Modifier.padding(8.dp))
-                else if(last!=null)Text("Последняя  ·  "+last.title+"   ›",fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.primary,
-                    modifier=Modifier.clip(CircleShape).clickable{action("recent")}.padding(horizontal=12.dp,vertical=10.dp))
-                else Text("Начать запись",color=colors.onSurfaceVariant,fontSize=14.sp,modifier=Modifier.padding(9.dp))
-            }
-            Spacer(Modifier.height(8.dp))
         }
     }
 }
 
-@Composable private fun Choice(icon:String,label:String,value:String,modifier:Modifier,accent:Boolean,onClick:()->Unit){
-    val colors=MaterialTheme.colorScheme
-    val fg=if(accent)colors.onPrimaryContainer else colors.onSurface
-    Row(modifier.clip(RoundedCornerShape(22.dp)).background(if(accent)colors.primaryContainer else colors.surfaceContainer).clickable(onClick=onClick)
-        .padding(horizontal=13.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        Glyph(icon,22,fg)
-        Column(Modifier.weight(1f)){
-            Text(label,color=fg.copy(alpha=.75f),fontSize=12.sp,maxLines=1)
-            Text(value,color=fg,fontWeight=FontWeight.SemiBold,fontSize=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+@Composable
+private fun GainPanel(c: Config, live: Live?, gain: Float, change: (Float) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainer)
+        .padding(horizontal = 14.dp, vertical = 7.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (c.recipe.bypass) "Оригинал · gain выключен" else "Усиление", Modifier.weight(1f),
+                fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            if (!c.recipe.bypass) {
+                if (live != null && live.autoDb < -.05f) {
+                    Text("Авто " + gainText(live.autoDb), Modifier.padding(end = 8.dp),
+                        fontSize = 12.sp, color = colors.error)
+                }
+                Text(gainText(gain), color = colors.primary, fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+            }
+        }
+        if (!c.recipe.bypass) GainControl(gain, change)
+        else Text("Обработка отключена", color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(6.dp))
+    }
+}
+
+@Composable
+private fun CaptureMessage(live: Live) {
+    val c = live.take.config
+    val colors = MaterialTheme.colorScheme
+    val info = when {
+        live.message.isNotEmpty() -> live.message
+        c.recipe.bypass -> "Оригинал · обработка отключена"
+        c.protect -> c.recipe.name + "   ·   Автозащита включена"
+        else -> c.recipe.name + "   ·   Ручной режим"
+    }
+    Text(info, Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (live.message.isEmpty()) colors.onSurfaceVariant else colors.error,
+        fontSize = 14.sp, textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
+}
+
+@Composable
+private fun Setup(c: Config, action: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Choice("microphone-3", "Микрофон", c.deviceName.ifBlank { "Автовыбор" }, Modifier.weight(1f), false) { action("input") }
+        Choice("tuning-2", "Обработка", c.recipe.name, Modifier.weight(1f), true) { action("preset") }
+    }
+}
+
+@Composable
+private fun Choice(icon: String, label: String, value: String, modifier: Modifier, accent: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val fg = if (accent) colors.onPrimaryContainer else colors.onSurface
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(22.dp))
+        .background(if (accent) colors.primaryContainer else colors.surfaceContainer)
+        .clickable(role = Role.Button, onClick = onClick)) {
+        val tight = maxWidth < 150.dp || LocalDensity.current.fontScale > 1.15f
+        Row(Modifier.padding(horizontal = 13.dp, vertical = if (tight) 10.dp else 13.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            if (!tight) Glyph(icon, 22, fg)
+            Column(Modifier.weight(1f)) {
+                Text(label, color = fg.copy(alpha = .8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(value, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
 
-@Composable private fun ActionTile(icon:String,label:String,tap:()->Unit,hold:(()->Unit)?=null){
-    Column(Modifier.width(78.dp).clip(RoundedCornerShape(23.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
-        .combinedClickable(onClick=tap,onLongClick=hold).padding(vertical=11.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
-        Glyph(icon,24,MaterialTheme.colorScheme.primary)
-        Text(label,fontSize=13.sp,fontWeight=FontWeight.Medium)
+@Composable
+private fun Transport(live: Live?, last: Take?, busy: Boolean, size: Dp, short: Boolean,
+                      nameMarker: (Long) -> Unit, action: (String) -> Unit) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val recording = live != null
+    val corner by animateDpAsState(if (recording) size * .29f else size * .5f,
+        spring(dampingRatio = .66f, stiffness = 450f), label = "record")
+    val large = LocalDensity.current.fontScale > 1.35f
+    Column(Modifier.fillMaxWidth().padding(top = if (short) 4.dp else 8.dp, bottom = if (short) 4.dp else 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().heightIn(min = size + 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            if (recording) {
+                val press = remember { MutableInteractionSource() }
+                var captured by remember { mutableLongStateOf(-1L) }
+                LaunchedEffect(press) {
+                    press.interactions.collect { event ->
+                        when (event) {
+                            is PressInteraction.Press -> captured = Session.latestFrame
+                            is PressInteraction.Cancel -> captured = -1
+                        }
+                    }
+                }
+                fun markPosition(): Long {
+                    val frame = if (captured < 0L) Session.latestFrame else captured
+                    captured = -1
+                    return frame
+                }
+                ActionTile("bookmark-bold", "Метка", large, press, {
+                    val frame = markPosition()
+                    command(context, "mark") { putExtra("frame", frame) }
+                }, { nameMarker(markPosition()) })
+            }
+            Box(Modifier.size(size + 10.dp).border(2.dp, Coral.copy(alpha = .65f), RoundedCornerShape(corner + 4.dp))
+                .padding(5.dp).clip(RoundedCornerShape(corner)).background(Coral)
+                .clickable(enabled = !busy, role = Role.Button) {
+                    if (recording) command(context, "stop") else action("start")
+                }.semantics { contentDescription = when {
+                    recording -> "Стоп"
+                    busy -> "Подготовка"
+                    else -> "Начать запись"
+                } }, contentAlignment = Alignment.Center) {
+                when {
+                    busy -> CircularProgressIndicator(Modifier.size(32.dp), color = Ink)
+                    recording -> Box(Modifier.size(size * .34f)
+                        .background(Color(0xff4c1a10), RoundedCornerShape(size * .085f)))
+                    else -> Glyph("microphone-3-bold", if (short) 35 else 42, Color(0xff4c1a10))
+                }
+            }
+            if (live != null) {
+                ActionTile(if (live.paused) "play-bold" else "pause-bold",
+                    if (live.paused) "Дальше" else "Пауза", large, remember { MutableInteractionSource() },
+                    { command(context, "pause") })
+            }
+        }
+        if (!short && !large) {
+            when {
+                recording -> Text("Удерживай метку, чтобы выбрать тип", color = colors.onSurfaceVariant,
+                    fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                last != null -> Text("Последняя  ·  " + last.title + "   ›", fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = colors.primary,
+                    modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { action("recent") }
+                        .padding(horizontal = 12.dp, vertical = 10.dp))
+                else -> Text("Начать запись", color = colors.onSurfaceVariant, fontSize = 14.sp,
+                    modifier = Modifier.padding(9.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionTile(icon: String, label: String, large: Boolean, source: MutableInteractionSource,
+                       tap: () -> Unit, hold: (() -> Unit)? = null) {
+    Column(Modifier.width(78.dp).heightIn(min = 60.dp).clip(RoundedCornerShape(23.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainer)
+        .combinedClickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button,
+            onClick = tap, onLongClick = hold, onLongClickLabel = if (hold != null) "Выбрать тип метки" else null)
+        .semantics { if (large) contentDescription = label }
+        .padding(vertical = 11.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
+        Glyph(icon, if (large) 28 else 24, MaterialTheme.colorScheme.primary)
+        if (!large) Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -216,27 +439,48 @@ fun Recorder(config:Config, live:Live?, busy:Boolean, last:Take?, status:String,
         IconButton(onClick={change((value+.5f).coerceAtMost(24f))}){Text("+",fontSize=24.sp,modifier=Modifier.semantics{contentDescription="Добавить усиление"})}
     }
 }
-@Composable fun Meter(label:String, amplitude:Float, modifier:Modifier=Modifier){
-    val level=db(amplitude)
-    var held by remember { mutableFloatStateOf(-100f) }
-    LaunchedEffect(Unit){while(true){delay(800);held=-100f}}
-    SideEffect{if(level>held)held=level}
-    val track=(level+60)/60
-    Row(modifier.fillMaxWidth().background(Color(0xff292138),RoundedCornerShape(8.dp)).padding(horizontal=4.dp,vertical=3.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-        Text(label,Modifier.width(45.dp),color=Color(0xffe6dcf8),fontSize=12.sp,maxLines=1)
-        Canvas(Modifier.weight(1f).height(9.dp)){
-            val n=40
-            val step=size.width/n
-            repeat(n){i->
-                val tint=when{ i>=38->Coral; i>=32->Color(0xffffdb83);else->Mint}
-                drawRoundRect(if(i.toFloat()/n<track || i==((held+60f)/60f*n).toInt().coerceAtMost(n-1))tint else Color(0xff51465f),
-                    Offset(step*i,0f),Size((step-1.6.dp.toPx()).coerceAtLeast(1f),size.height),CornerRadius(3f))
+@Composable
+fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier) {
+    val level = db(amplitude)
+    val hold = remember(label) { PeakHold() }
+    var held by remember(label) { mutableFloatStateOf(level) }
+    LaunchedEffect(level) {
+        do {
+            held = hold.update(android.os.SystemClock.elapsedRealtime(), level)
+            if (held <= level) break
+            delay(40)
+        } while (true)
+    }
+    val current = segmentIndex(level)
+    val highest = segmentIndex(held)
+    val shown = if (held < -90f) "−∞" else "%.1f".format(Locale.US, held)
+    val roomy = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f
+    Row(modifier.fillMaxWidth().background(Color(0xff292138), RoundedCornerShape(8.dp))
+        .clearAndSetSemantics { contentDescription = "$label, пик $shown dBFS" }
+        .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, Modifier.width(if (roomy) 62.dp else 45.dp), color = Color(0xffe6dcf8),
+            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Canvas(Modifier.weight(1f).height(10.dp)) {
+            val step = size.width / 40
+            val gap = minOf(1.6.dp.toPx(), step * .34f)
+            repeat(40) { i ->
+                val tint = when {
+                    i >= 38 -> Coral
+                    i >= 32 -> Color(0xffffdb83)
+                    else -> Mint
+                }
+                drawRoundRect(if (i <= current || i == highest) tint else Color(0xff51465f),
+                    Offset(step * i, 0f), Size((step - gap).coerceAtLeast(.5f), size.height),
+                    CornerRadius(minOf(step, 3.dp.toPx())))
             }
         }
-        Text(if(level < -90)"−∞" else "%.1f".format(Locale.US,level),Modifier.width(42.dp),textAlign=TextAlign.End,color=if(level>=-.1f)Coral else Color(0xffefe7fa),fontSize=12.sp)
+        Text(shown, Modifier.width(if (roomy) 68.dp else 42.dp), maxLines = 1,
+            textAlign = TextAlign.End, color = if (held >= -.1f) Coral else Color(0xffefe7fa),
+            fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
+
 @Composable fun Wave(points:List<Float>,modifier:Modifier,live:Boolean=false,marks:List<Mark> = emptyList(),end:Long=0,rate:Int=48000,position:Float?=null){
     Canvas(modifier){
         val mid=size.height/2
@@ -257,8 +501,8 @@ fun Recorder(config:Config, live:Live?, busy:Boolean, last:Take?, status:String,
             val color=when{v>=.998f->Coral;v>.7f->Color(0xffffd39c);v==0f->Color(0xff6c627c);position!=null&&i<n*position->Mint;else->Lilac}
             drawLine(color,Offset(x,mid-h),Offset(x,mid+h),dx*.61f,StrokeCap.Round)
         }
-        if(end>0)marks.forEach{m->
-            val f=if(live) 1f-(end-m.frame).toFloat()/(rate*n*.04f) else m.frame.toFloat()/end
+        if(end>0 && size.width >= 4f)marks.forEach{m->
+            val f=if(live) liveMarkFraction(m.frame, end, rate, n) else m.frame.toFloat()/end
             if(f in 0f..1f){
                 val x=(size.width*f).coerceIn(2f,size.width-2)
                 drawLine(markColor(m.kind),Offset(x,0f),Offset(x,size.height),1.2.dp.toPx())

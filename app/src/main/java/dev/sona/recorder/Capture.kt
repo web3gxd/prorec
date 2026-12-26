@@ -465,7 +465,8 @@ class Capture : Service() {
                             }
                             if (saveNow || now >= nextUi) {
                                 publish()
-                                nextUi = now + 40
+                                // The audio clock and waveform stay at full resolution with the screen off.
+                                nextUi = now + if (Session.live.subscriptionCount.value == 0) 400L else 40L
                             }
                         }
                     } finally {

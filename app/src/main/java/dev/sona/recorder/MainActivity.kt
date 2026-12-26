@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.core.content.edit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,7 +76,7 @@ class MainActivity:ComponentActivity(){
             }}
             MaterialTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background,contentColor=colors.onBackground) {
-                    Prorec(mode){mode=it;prefs.edit().putInt("mode",it).apply()}
+                    Prorec(mode){mode=it;prefs.edit { putInt("mode",it) }}
                 }
             }
         }
@@ -84,7 +86,7 @@ class MainActivity:ComponentActivity(){
 
 fun setConfig(ctx:Context,c:Config){
     Session.config.value=c
-    ctx.getSharedPreferences("sona",0).edit().putString("config",c.json().toString()).apply()
+    ctx.getSharedPreferences("sona",0).edit { putString("config",c.json().toString()) }
 }
 fun command(ctx:Context,action:String,block:Intent.()->Unit={}){
     val i=Intent(ctx,Capture::class.java).setAction(action).apply(block)
@@ -95,7 +97,7 @@ fun command(ctx:Context,action:String,block:Intent.()->Unit={}){
 private fun Prorec(mode:Int,theme:(Int)->Unit) {
     val context=LocalContext.current
     val c by Session.config.collectAsState()
-    val live by Session.live.collectAsState()
+    val live by Session.live.collectAsStateWithLifecycle()
     val busy by Session.busy.collectAsState()
     val starting by Session.starting.collectAsState()
     val status by Session.status.collectAsState()
@@ -124,7 +126,10 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
         }
     }
     val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-        if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)launch(pending)
+        val action = pending
+        pending = ""
+        if (action !in listOf("start", "test")) return@rememberLauncherForActivityResult
+        if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)launch(action)
         else Session.status.value="Для записи разреши доступ к микрофону в настройках prorec"
     }
     fun begin(action:String){
@@ -134,7 +139,7 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
         if(Build.VERSION.SDK_INT>=33&&context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&
             !context.getSharedPreferences("sona",0).getBoolean("asked",false)) {
             missing+=Manifest.permission.POST_NOTIFICATIONS
-            context.getSharedPreferences("sona",0).edit().putBoolean("asked",true).apply()
+            context.getSharedPreferences("sona",0).edit { putBoolean("asked",true) }
         }
         if(missing.isNotEmpty()){pending=action;request.launch(missing.toTypedArray())}else launch(action)
     }
@@ -143,10 +148,10 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     Box(Modifier.fillMaxSize().safeDrawingPadding()){
         if(page=="library"&&selected!=null) Detail(selected,{chosen=""})
         else if(page=="library") Library(takes,{page="rec"},{chosen=it.id})
-        else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,{ target->
+        else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,
+            nameMarker={ frame -> markAt=frame; modal="mark" }, action={ target->
             if(starting)return@Recorder
             when(target){
-                "mark"->{markAt=Session.latestFrame; modal="mark"}
                 "start","test"->begin(target)
                 "library"->page="library"
                 "recent"->{chosen=takes.firstOrNull()?.id?:"";page="library"}

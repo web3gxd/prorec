@@ -4,21 +4,34 @@ import java.io.File
 import java.net.URI
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
+
+private val reservedFile = Regex("(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", RegexOption.IGNORE_CASE)
+
+internal fun exportBasename(title: String, fallback: String): String {
+    val safe = title.replace(Regex("[^А-Яа-яЁёA-Za-z0-9 _.-]"), "_")
+        .take(60).trim { it == ' ' || it == '.' }.ifBlank { fallback }
+    return if (reservedFile.matches(safe.substringBefore('.').trimEnd())) "_$safe" else safe
+}
 
 object Markers {
     fun export(
         audio: File, marks: List<Mark>, rate: Int, channels: Int, frames: Long,
         fps: Double, startTimecode: String
     ): List<File> {
-        require(rate > 0 && channels > 0 && frames > 0)
+        require(rate in 8000..384000 && channels in 1..2 && frames > 0 && fps.isFinite())
+        require(marks.all { it.frame in 0..frames }) { "Метка за границей аудиофайла" }
         val base = fps.roundToInt()
         val ntsc = base in listOf(24, 30, 60) && abs(fps - base * 1000.0 / 1001) < 0.001
         require(base in 1..120 && (ntsc || fps == base.toDouble())) { "Неверная частота кадров" }
-        val scale = (if (ntsc) base * 1000.0 / 1001 else fps) / rate
-        val duration = ceil(frames * scale).toLong()
+        // Divide before multiplying. Exact half-frame ties go to the following frame.
+        val numerator = base * if (ntsc) 1000L else 1L
+        val denominator = rate * if (ntsc) 1001L else 1L
+        fun video(samples: Long, roundUp: Boolean = false): Long {
+            val adjustment = if (roundUp) denominator - 1 else denominator / 2
+            return samples / denominator * numerator + (samples % denominator * numerator + adjustment) / denominator
+        }
+        val duration = video(frames, roundUp = true)
         val drop = if (';' in startTimecode) {
             require(ntsc && base != 24) { "Drop-frame доступен для 29.97 и 59.94" }
             base / 15
@@ -30,7 +43,7 @@ object Markers {
         val path = escape(URI("file", "localhost", "/" + audio.name, null).toASCIIString())
         val speed = "<rate><timebase>$base</timebase><ntsc>${if (ntsc) "TRUE" else "FALSE"}</ntsc></rate>"
         val points = marks.sortedBy { it.frame }.groupBy {
-            (it.frame * scale).roundToLong().coerceIn(0, duration - 1)
+            video(it.frame).coerceIn(0, duration - 1)
         }
         xml.bufferedWriter().use { out ->
             out.write("""<?xml version="1.0" encoding="UTF-8"?>
@@ -51,16 +64,18 @@ object Markers {
                 var index = 1
                 // Frame-based exports merge coincident marks without losing their labels.
                 for ((frame, group) in points) {
+                    val primary = group.firstOrNull { it.kind != "auto" } ?: group.first()
                     val label = group.joinToString(" / ") { clean(it.label).ifBlank { "Метка $index" } }
-                    val (color, rgb) = when (group.first().kind) {
+                    val (color, rgb) = when (primary.kind) {
                         "good" -> "Green" to 0x00ff00
                         "redo" -> "Red" to 0xff0000
                         "sync" -> "Blue" to 0x0000ff
                         "custom" -> "Purple" to 0x9900ff
-                        "auto" -> "Orange" to 0xff8000
+                        "auto" -> "Sand" to 0xffbf80
                         else -> "Yellow" to 0xffff00
                     }
                     out.write("<marker><name>${escape(label)}</name><in>$frame</in><out>-1</out>")
+                    out.write("<comment>prorec · ${primary.frame}/$rate s · $frames frames</comment>")
                     out.write("<color><alpha>255</alpha><red>${rgb shr 16}</red><green>${(rgb shr 8) and 255}</green><blue>${rgb and 255}</blue></color></marker>\n")
                     val a = timecode(start + frame, base, drop)
                     val b = timecode(start + frame + 1, base, drop)
