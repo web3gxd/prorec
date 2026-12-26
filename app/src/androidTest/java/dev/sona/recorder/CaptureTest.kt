@@ -1,6 +1,9 @@
 package dev.sona.recorder
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -37,6 +40,18 @@ class CaptureTest {
         if (action == "start") context.startForegroundService(intent) else context.startService(intent)
     }
 
+    private fun action(label: String, markerCount: Int? = null): PendingIntent {
+        val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+        var result: PendingIntent? = null
+        awaitState("notification · $label · $markerCount") {
+            val notice = manager.activeNotifications.firstOrNull { it.id == 61 }?.notification
+            val count = notice?.extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+            result = notice?.actions?.firstOrNull { it.title.toString() == label }?.actionIntent
+            result != null && (markerCount == null || count == "Метки · $markerCount")
+        }
+        return checkNotNull(result)
+    }
+
     @Test fun recordBoth() {
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -52,7 +67,8 @@ class CaptureTest {
         val status = Session.status.value
         try {
             awaitState("activity") { activity.hasWindowFocus() && !Session.busy.value }
-            for (format in listOf("WAV32", "FLAC")) verify(format)
+            val oldStop = verify("WAV32", null)
+            verify("FLAC", oldStop)
             // Exercise the real built-in fallback without needing a USB receiver.
             for (rate in listOf(44100, 96000)) {
                 val config = Config(rate=rate, channels=2, deviceId=Int.MAX_VALUE, deviceName="USB · SONA test")
@@ -79,7 +95,7 @@ class CaptureTest {
         }
     }
 
-    private fun verify(format: String) {
+    private fun verify(format: String, oldStop: PendingIntent?): PendingIntent {
         check(Session.live.value == null && !Session.busy.value)
         val before = root.list().orEmpty().toSet()
         val config = Config(format = format, folder = "")
@@ -95,14 +111,23 @@ class CaptureTest {
             val dir = File(root, id)
             check(dir.canonicalFile.parentFile == root.canonicalFile)
             awaitState("frames") { (Session.live.value?.take?.frames ?: 0L) >= rate }
+            oldStop?.send() // A notification from an earlier take must never stop this recording.
             send("gain") { putExtra("db", -6f) }
             awaitState("gain") { Session.live.value?.gain == -6f }
             awaitState("waveform") {
                 Session.live.value?.let { it.take.frames >= rate * 1.6 && it.wave.any { p -> p > 0f } } == true
             }
-            send("pause")
+            val pause = action("Пауза")
+            pause.send()
             awaitState("pause") { Session.live.value?.paused == true }
             val pausedAt = checkNotNull(Session.live.value).take.frames
+            val resume = action("Продолжить")
+            pause.send()
+            action("Метка").send()
+            awaitState("manual mark while paused") { Session.live.value?.take?.manualCount == 1 }
+            check(Session.live.value?.paused == true)
+            check(Session.live.value?.take?.marks?.single { it.kind != "auto" }?.frame == pausedAt)
+            action("Продолжить", 1)
             Thread.sleep(450)
             val prefix = if (format == "WAV32") {
                 val wav = File(dir, "capture.wav.incomplete").readBytes()
@@ -112,7 +137,8 @@ class CaptureTest {
             } else File(dir, "capture.f32").readBytes()
             check(prefix.size.toLong() == pausedAt * 4 && Session.live.value?.take?.frames == pausedAt)
             check(Session.latestFrame == pausedAt)
-            send("pause")
+            resume.send()
+            resume.send()
             awaitState("resume") { (Session.live.value?.take?.frames ?: 0L) > pausedAt + rate / 3 }
             val tapped = Session.latestFrame
             check(tapped >= Session.live.value!!.take.frames - rate / 10)
@@ -121,12 +147,14 @@ class CaptureTest {
             awaitState("mark") { Session.live.value?.take?.marks?.any { it.kind == "sync" } == true }
             send("mark") { putExtra("kind", "good"); putExtra("frame", pausedAt - 1000); putExtra("label", "Важная фраза") }
             awaitState("second segment") { (Session.live.value?.take?.frames ?: 0L) >= pausedAt + rate }
-            send("stop")
+            val stop = action("Стоп", 3)
+            stop.send()
             awaitState("save") { Session.live.value == null && !Session.busy.value }
 
             val meta = File(dir, "take.json")
             val take = Take.parse(JSONObject(meta.readText()))
             check(take.id == id && take.config.format == format && take.config.folder.isEmpty())
+            check(take.manualCount == 3 && take.marks.single { it.kind == "note" }.frame == pausedAt)
             check(take.peaks.isNotEmpty() && take.peaks.all { it in 0f..1f })
             check(take.input.isNotBlank() && take.info.isNotBlank())
             val gain = take.gains.single { it.db == -6f }
@@ -161,6 +189,7 @@ class CaptureTest {
             }
             check(audio.delete() && meta.delete() && dir.delete()) { "Test cleanup failed" }
             Session.revision.value++
+            return stop
         } catch (e: Throwable) {
             if (id != null && Session.live.value?.take?.id == id) {
                 send("stop")

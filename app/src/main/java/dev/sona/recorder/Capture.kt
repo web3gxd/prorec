@@ -46,6 +46,9 @@ class Capture : Service() {
                 if (Session.live.value != null || stopping) Session.starting.value = false
             } else if (intent != null && !stopping) {
                 if (intent.action == "stop") startSaving()
+                if (intent.action == "mark" && !intent.hasExtra("frame")) {
+                    intent.putExtra("frame", Session.latestFrame)
+                }
                 commands.offer(intent)
             }
         } else if (intent?.action == "start" && !Session.busy.value) {
@@ -91,7 +94,7 @@ class Capture : Service() {
     }
 
     private fun notification(paused: Boolean, durationMs: Long, saving: Boolean = false,
-                             text: String = "", waiting: Boolean = false): Notification {
+                             text: String = "", waiting: Boolean = false, marks: Int = 0): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         fun action(id: String, text: String, icon: Int): Notification.Action {
             val intent = Intent(this, Capture::class.java).setAction(id).putExtra("session", session)
@@ -103,17 +106,18 @@ class Capture : Service() {
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(when {
                 saving -> "Сохраняю запись…"
-                paused -> "Запись на паузе"
+                paused -> "Пауза  ·  ${clock(durationMs)}"
                 waiting -> "Нет сигнала"
                 else -> "Идёт запись"
             })
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags))
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(timer)
             .setWhen(System.currentTimeMillis() - durationMs).setUsesChronometer(timer)
+        if (marks > 0) notice.setSubText("Метки · $marks")
         if (text.isNotBlank()) notice.setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
         if (!saving) notice
             .addAction(action("mark", "Метка", android.R.drawable.ic_menu_add))
-            .addAction(action("pause", if (paused) "Продолжить" else "Пауза",
+            .addAction(action(if (paused) "resume" else "pause", if (paused) "Продолжить" else "Пауза",
                 if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause))
             .addAction(action("stop", "Стоп", android.R.drawable.ic_menu_save))
         if (Build.VERSION.SDK_INT >= 31) notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -121,7 +125,7 @@ class Capture : Service() {
     }
 
     private fun updateNotification(paused: Boolean, durationMs: Long, saving: Boolean = false,
-                                   text: String = "", waiting: Boolean = false) {
+                                   text: String = "", waiting: Boolean = false, marks: Int = 0) {
         val id = session
         main.post {
             if (id != session || destroyed || !running || stopping != saving) return@post
@@ -129,7 +133,7 @@ class Capture : Service() {
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@post
             runCatching {
                 getSystemService(NotificationManager::class.java)!!
-                    .notify(61, notification(paused, durationMs, saving, text, waiting))
+                    .notify(61, notification(paused, durationMs, saving, text, waiting, marks))
             }
         }
     }
@@ -207,6 +211,8 @@ class Capture : Service() {
         private var resumeError = ""
         private var noticeText = ""
         private var noticePaused = false
+        private var manualMarks = 0
+        private var noticeMarks = 0
         private var clippedUntil = 0L
         private var outputClippedUntil = 0L
         private var lastSound = 0L
@@ -249,7 +255,9 @@ class Capture : Service() {
 
         private fun command(intent: Intent) {
             when (intent.action) {
-                "pause" -> {
+                "pause", "resume" -> {
+                    // A second tap on the same button must not reopen a paused microphone.
+                    if ((intent.action == "pause") == paused) return
                     resumeError = ""
                     if (paused && !stopping) {
                         try {
@@ -273,8 +281,8 @@ class Capture : Service() {
                 }
                 "mark" -> {
                     val kind = intent.getStringExtra("kind") ?: "note"
-                    val label = intent.getStringExtra("label").orEmpty().trim()
-                        .ifBlank { "Метка " + (take.marks.count { it.kind != "auto" } + 1) }
+                    manualMarks++
+                    val label = intent.getStringExtra("label").orEmpty().trim().ifBlank { "Метка $manualMarks" }
                     val at = intent.getLongExtra("frame", signal.frames).coerceIn(0L, signal.frames)
                     take = take.copy(marks = (take.marks + Mark(at, label, kind)).sortedBy { it.frame })
                 }
@@ -346,10 +354,11 @@ class Capture : Service() {
             }
             signal.clearMeters()
             val text = message.ifBlank { take.input }
-            if (noticePaused != paused || text != noticeText) {
+            if (noticePaused != paused || text != noticeText || noticeMarks != manualMarks) {
                 noticePaused = paused
                 noticeText = text
-                updateNotification(paused, take.millis, text = text, waiting = lostSince != 0L)
+                noticeMarks = manualMarks
+                updateNotification(paused, take.millis, text = text, waiting = lostSince != 0L, marks = manualMarks)
             }
         }
 

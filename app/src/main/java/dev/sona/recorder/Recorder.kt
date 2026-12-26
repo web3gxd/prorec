@@ -398,7 +398,7 @@ private fun Transport(live: Live?, last: Take?, busy: Boolean, size: Dp, short: 
             if (live != null) {
                 ActionTile(if (live.paused) "play-bold" else "pause-bold",
                     if (live.paused) "Дальше" else "Пауза", large, remember { MutableInteractionSource() },
-                    { command(context, "pause") })
+                { command(context, if (live.paused) "resume" else "pause") })
             }
         }
         if (!short && !large) {
