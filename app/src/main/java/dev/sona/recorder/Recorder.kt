@@ -255,9 +255,9 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
             if (live != null) {
                 Wave(live.wave, graph, live = true, marks = live.take.marks, end = live.take.frames, rate = c.rate)
                 key(live.paused) {
-                    Meter("Вход", live.peak)
+                    Meter("Вход", live.peak, stereo = live.stereo?.input)
                     Spacer(Modifier.height(2.dp))
-                    Meter("Выход", live.out)
+                    Meter("Выход", live.out, stereo = live.stereo?.output)
                 }
             } else {
                 Ribbon(graph)
@@ -440,7 +440,25 @@ private fun ActionTile(icon: String, label: String, large: Boolean, source: Muta
     }
 }
 @Composable
-fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier) {
+fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier, stereo: ChannelPeaks? = null) {
+    val roomy = LocalDensity.current.fontScale > 1.25f
+    Row(modifier.fillMaxWidth().background(Color(0xff292138), RoundedCornerShape(8.dp))
+        .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, Modifier.width(if (roomy) 62.dp else 45.dp).clearAndSetSemantics {},
+            color = Color(0xffe6dcf8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            if (stereo == null) MeterLine(label, amplitude, roomy)
+            else {
+                MeterLine("$label, левый", stereo.left, roomy, "L")
+                MeterLine("$label, правый", stereo.right, roomy, "R")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeterLine(label: String, amplitude: Float, roomy: Boolean, channel: String = "") {
     val level = db(amplitude)
     val hold = remember(label) { PeakHold() }
     var held by remember(label) { mutableFloatStateOf(level) }
@@ -454,14 +472,12 @@ fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier) {
     val current = segmentIndex(level)
     val highest = segmentIndex(held)
     val shown = if (held < -90f) "−∞" else "%.1f".format(Locale.US, held)
-    val roomy = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f
-    Row(modifier.fillMaxWidth().background(Color(0xff292138), RoundedCornerShape(8.dp))
-        .clearAndSetSemantics { contentDescription = "$label, пик $shown dBFS" }
-        .padding(horizontal = 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(label, Modifier.width(if (roomy) 62.dp else 45.dp), color = Color(0xffe6dcf8),
-            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Canvas(Modifier.weight(1f).height(10.dp)) {
+    val stereo = channel.isNotEmpty()
+    Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "$label, пик $shown dBFS" },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (stereo) Text(channel, Modifier.width(if (roomy) 17.dp else 11.dp), color = Lilac,
+            fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
+        Canvas(Modifier.weight(1f).height(if (stereo) 7.dp else 10.dp)) {
             val step = size.width / 40
             val gap = minOf(1.6.dp.toPx(), step * .34f)
             repeat(40) { i ->
@@ -477,7 +493,8 @@ fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier) {
         }
         Text(shown, Modifier.width(if (roomy) 68.dp else 42.dp), maxLines = 1,
             textAlign = TextAlign.End, color = if (held >= -.1f) Coral else Color(0xffefe7fa),
-            fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+            fontSize = 12.sp, lineHeight = if (stereo) 15.sp else 20.sp,
+            style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 

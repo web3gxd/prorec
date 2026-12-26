@@ -4,6 +4,20 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
+data class ChannelPeaks(val left: Float, val right: Float)
+data class StereoPeaks(val input: ChannelPeaks, val output: ChannelPeaks)
+
+/** Preserve every finite float, including headroom above 0 dBFS. Return the first bad index. */
+internal fun replaceInvalidSamples(samples: FloatArray, count: Int): Int {
+    var first = -1
+    for (i in 0 until count) {
+        if (samples[i].isFinite()) continue
+        if (first < 0) first = i
+        samples[i] = 0f
+    }
+    return first
+}
+
 /** Capture starts at 100 ms per peak. Adjacent pairs fold whenever 2048 bins fill. */
 internal fun overviewSpan(rate: Int, frames: Long): Long {
     var width = rate / 10L
@@ -22,6 +36,8 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
         private set
     var out = 0f
         private set
+    private val inputPeaks = FloatArray(2)
+    private val outputPeaks = FloatArray(2)
     private val wave = ArrayDeque<Float>(140)
     private var columns = 0L
     private var columnEnd = 0L
@@ -58,7 +74,7 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
             val binEnd = (overview.size + 1L) * span
             val length = minOf(minOf(columnEnd, binEnd) - frames, (count - i).toLong() / channels)
             val end = i + length.toInt() * channels
-            val level = amplitude(samples, i, end)
+            val level = amplitude(samples, i, end, inputPeaks)
             i = end
             frames += length
             block = maxOf(block, level)
@@ -81,21 +97,38 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
 
     /** Compare input and output of the same block, even when the displayed peak is older. */
     fun output(samples: FloatArray, count: Int, input: Float): Boolean {
-        val block = amplitude(samples, 0, count)
+        val block = amplitude(samples, 0, count, outputPeaks)
         out = maxOf(out, block)
         return block > 1f && input < .999f
     }
 
-    private fun amplitude(samples: FloatArray, start: Int, end: Int): Float {
-        var value = 0f
+    private fun amplitude(samples: FloatArray, start: Int, end: Int, peaks: FloatArray): Float {
+        var left = 0f
+        var right = 0f
         for (i in start until end) {
             val sample = abs(samples[i])
-            if (sample.isFinite() && sample > value) value = sample
+            if (!sample.isFinite()) continue
+            if (channels == 1 || (i and 1) == 0) left = maxOf(left, sample)
+            else right = maxOf(right, sample)
         }
-        return value
+        if (channels == 2) {
+            peaks[0] = maxOf(peaks[0], left)
+            peaks[1] = maxOf(peaks[1], right)
+        }
+        return maxOf(left, right)
     }
 
-    fun clearMeters() { peak = 0f; out = 0f }
+    fun stereo(): StereoPeaks? = if (channels == 2) StereoPeaks(
+        ChannelPeaks(inputPeaks[0], inputPeaks[1]),
+        ChannelPeaks(outputPeaks[0], outputPeaks[1])
+    ) else null
+
+    fun clearMeters() {
+        peak = 0f
+        out = 0f
+        inputPeaks.fill(0f)
+        outputPeaks.fill(0f)
+    }
     fun wave(): List<Float> = wave.toList()
     fun overview(): List<Float> = if (frames > overview.size * span) overview + bin else overview.toList()
 }

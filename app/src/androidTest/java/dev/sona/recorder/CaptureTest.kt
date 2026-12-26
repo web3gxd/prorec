@@ -68,7 +68,8 @@ class CaptureTest {
         try {
             awaitState("activity") { activity.hasWindowFocus() && !Session.busy.value }
             val oldStop = verify("WAV32", null)
-            verify("FLAC", oldStop)
+            val second = verify("FLAC", oldStop)
+            verify("WAV32", second, 2)
             // Exercise the real built-in fallback without needing a USB receiver.
             for (rate in listOf(44100, 96000)) {
                 val config = Config(rate=rate, channels=2, deviceId=Int.MAX_VALUE, deviceName="USB · SONA test")
@@ -95,10 +96,10 @@ class CaptureTest {
         }
     }
 
-    private fun verify(format: String, oldStop: PendingIntent?): PendingIntent {
+    private fun verify(format: String, oldStop: PendingIntent?, channels: Int = 1): PendingIntent {
         check(Session.live.value == null && !Session.busy.value)
         val before = root.list().orEmpty().toSet()
-        val config = Config(format = format, folder = "")
+        val config = Config(format = format, folder = "", channels = channels)
         val rate = config.rate
         Session.config.value = config
         var id: String? = null
@@ -117,10 +118,23 @@ class CaptureTest {
             awaitState("waveform") {
                 Session.live.value?.let { it.take.frames >= rate * 1.6 && it.wave.any { p -> p > 0f } } == true
             }
+            val snapshot = checkNotNull(Session.live.value)
+            if (channels == 1) check(snapshot.stereo == null)
+            else {
+                val stereo = checkNotNull(snapshot.stereo)
+                check(snapshot.peak == maxOf(stereo.input.left, stereo.input.right))
+                check(snapshot.out == maxOf(stereo.output.left, stereo.output.right))
+                report("Stereo L=${stereo.input.left} R=${stereo.input.right} post L=${stereo.output.left} R=${stereo.output.right}")
+            }
             val pause = action("Пауза")
             pause.send()
             awaitState("pause") { Session.live.value?.paused == true }
             val pausedAt = checkNotNull(Session.live.value).take.frames
+            check(Session.live.value?.peak == 0f && Session.live.value?.out == 0f)
+            if (channels == 2) {
+                val zero = ChannelPeaks(0f, 0f)
+                check(Session.live.value?.stereo == StereoPeaks(zero, zero))
+            }
             val resume = action("Продолжить")
             pause.send()
             action("Метка").send()
@@ -131,11 +145,11 @@ class CaptureTest {
             Thread.sleep(450)
             val prefix = if (format == "WAV32") {
                 val wav = File(dir, "capture.wav.incomplete").readBytes()
-                val header = AudioFiles.waveCaptureHeader(rate, 1, 0)
+                val header = AudioFiles.waveCaptureHeader(rate, channels, 0)
                 check(wav.copyOf(header.size).contentEquals(header))
                 wav.copyOfRange(header.size, wav.size)
             } else File(dir, "capture.f32").readBytes()
-            check(prefix.size.toLong() == pausedAt * 4 && Session.live.value?.take?.frames == pausedAt)
+            check(prefix.size.toLong() == pausedAt * 4 * channels && Session.live.value?.take?.frames == pausedAt)
             check(Session.latestFrame == pausedAt)
             resume.send()
             resume.send()
@@ -154,6 +168,7 @@ class CaptureTest {
             val meta = File(dir, "take.json")
             val take = Take.parse(JSONObject(meta.readText()))
             check(take.id == id && take.config.format == format && take.config.folder.isEmpty())
+            check(take.config.channels == channels)
             check(take.manualCount == 3 && take.marks.single { it.kind == "note" }.frame == pausedAt)
             check(take.peaks.isNotEmpty() && take.peaks.all { it in 0f..1f })
             check(take.input.isNotBlank() && take.info.isNotBlank())
@@ -167,7 +182,7 @@ class CaptureTest {
             val decoded = File.createTempFile("check-", ".f32", dir)
             try {
                 AudioFiles.decode(audio, decoded)
-                check(decoded.length() == 4L * take.frames)
+                check(decoded.length() == 4L * take.frames * channels)
                 val source = ByteBuffer.wrap(prefix).order(LITTLE_ENDIAN).asFloatBuffer()
                 val actual = ByteBuffer.wrap(decoded.readBytes()).order(LITTLE_ENDIAN).asFloatBuffer()
                 val tolerance = if (format == "WAV32") 0f else 2f / 8388608
@@ -181,8 +196,8 @@ class CaptureTest {
                     power += sample.toDouble() * sample
                 }
                 check(peak > 0f && power > 0.0)
-                report("$format Hz=$rate frames=${take.frames} gainAt=${gain.frame} pausedAt=$pausedAt " +
-                    "markAt=${mark.frame} bytes=${audio.length()} peak=$peak rms=${sqrt(power / take.frames)} " +
+                report("$format Hz=$rate channels=$channels frames=${take.frames} gainAt=${gain.frame} pausedAt=$pausedAt " +
+                    "markAt=${mark.frame} bytes=${audio.length()} peak=$peak rms=${sqrt(power / take.frames / channels)} " +
                     take.info.replace("\n", " / "))
             } finally {
                 decoded.delete()

@@ -4,6 +4,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureSignalTest {
+    @Test fun stereoPeaksCoverTheSameBlocksBeforeAndAfterDsp() {
+        val signal = CaptureSignal(48000, 2)
+        val first = signal.input(floatArrayOf(.25f, -.0625f, -.75f, .5f), 4)
+        signal.output(floatArrayOf(.125f, -.25f, -.375f, .25f), 4, first)
+        val second = signal.input(floatArrayOf(-.125f, .875f), 2)
+        signal.output(floatArrayOf(.0625f, .4375f), 2, second)
+        val meters = checkNotNull(signal.stereo())
+        assertEquals(ChannelPeaks(.75f, .875f), meters.input)
+        assertEquals(ChannelPeaks(.375f, .4375f), meters.output)
+        assertEquals(.875f, signal.peak, 0f)
+        assertEquals(.4375f, signal.out, 0f)
+        signal.clearMeters()
+        assertEquals(ChannelPeaks(0f, 0f), signal.stereo()!!.input)
+        assertEquals(ChannelPeaks(0f, 0f), signal.stereo()!!.output)
+        assertEquals(ChannelPeaks(.75f, .875f), meters.input)
+        assertEquals(3L, signal.frames)
+        assertNull(CaptureSignal(48000, 1).stereo())
+    }
+
+    @Test fun silentChannelRemainsIndependentWhileTheOtherClipsAcrossAColumn() {
+        val signal = CaptureSignal(44100, 2)
+        val count = 2 * 44100 / 25
+        val samples = FloatArray(count + 4)
+        samples[count - 2] = .25f
+        samples[count + 2] = -1.02f
+        val input = signal.input(samples, samples.size)
+        signal.output(samples, samples.size, input)
+        assertEquals(ChannelPeaks(1.02f, 0f), signal.stereo()!!.input)
+        assertEquals(listOf(.25f, 1f), signal.wave())
+        assertEquals(1766, signal.frames.toInt())
+    }
+
+    @Test fun aBrokenDriverSampleCannotPoisonTheTakeOrTheOtherChannel() {
+        val samples = floatArrayOf(-0f, 1.15f, -.4f, Float.NaN, Float.NEGATIVE_INFINITY, -.006f, Float.POSITIVE_INFINITY)
+        assertEquals(3, replaceInvalidSamples(samples, 6))
+        assertArrayEquals(floatArrayOf(-0f, 1.15f, -.4f, 0f, 0f, -.006f, Float.POSITIVE_INFINITY), samples, 0f)
+        assertEquals((-0.0f).toRawBits(), samples.first().toRawBits())
+        assertEquals(-1, replaceInvalidSamples(samples, 6))
+        assertEquals(6, replaceInvalidSamples(samples, samples.size))
+    }
+
     @Test fun liveColumnsFollowFramesAndBothChannelsAcrossIrregularReads() {
         for (rate in listOf(44_100, 48_000, 96_000)) {
             val signal = CaptureSignal(rate, 2)

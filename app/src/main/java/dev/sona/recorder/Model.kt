@@ -73,7 +73,9 @@ data class Take(
         }
     }
 }
-data class Live(val take:Take,val paused:Boolean=false,val peak:Float=0f,val out:Float=0f,val autoDb:Float=0f,val gain:Float=0f,val message:String="",val wave:List<Float> = emptyList())
+data class Live(val take: Take, val paused: Boolean = false, val peak: Float = 0f, val out: Float = 0f,
+                val autoDb: Float = 0f, val gain: Float = 0f, val message: String = "",
+                val wave: List<Float> = emptyList(), val stereo: StereoPeaks? = null)
 object Session {
     // Read the latest completed audio block on tap, independently of Compose redraws.
     @Volatile var latestFrame = 0L

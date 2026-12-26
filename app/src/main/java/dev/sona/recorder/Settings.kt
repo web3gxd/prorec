@@ -369,7 +369,8 @@ private data class Probe(
     val peak: Float = 0f,
     val maximum: Float = 0f,
     val processed: Float = 0f,
-    val complete: Boolean = false
+    val complete: Boolean = false,
+    val stereo: ChannelPeaks? = null
 )
 
 private suspend fun measure(ctx: Context, c: Config, report: (Probe) -> Unit) = withContext(Dispatchers.IO) {
@@ -384,7 +385,9 @@ private suspend fun measure(ctx: Context, c: Config, report: (Probe) -> Unit) = 
         var refresh = started
         var lastUi = started
         var route = 0
-        var peak = 0f
+        val meter = CaptureSignal(c.rate, c.channels)
+        var left = 0f
+        var right = 0f
         var maximum = 0f
         var processed = 0f
         var frames = 0
@@ -405,23 +408,25 @@ private suspend fun measure(ctx: Context, c: Config, report: (Probe) -> Unit) = 
             val count = mic.read(samples)
             check(count >= 0)
             if (count == 0) { delay(4); continue }
-            for (i in 0 until count) {
-                if (!samples[i].isFinite()) {
-                    report(Probe(input = "Проверка прервана", warning = "Некорректный сигнал. Повтори проверку.", complete = true))
-                    return@withContext
-                }
-                peak = maxOf(peak, abs(samples[i]))
+            if (replaceInvalidSamples(samples, count) >= 0) {
+                report(Probe(input = "Проверка прервана", warning = "Некорректный сигнал. Повтори проверку.", complete = true))
+                return@withContext
             }
-            maximum = maxOf(peak, maximum)
+            maximum = maxOf(meter.input(samples, count), maximum)
             dsp.process(samples, count, 0f, false)
             for (i in 0 until count) processed = maxOf(processed, abs(samples[i]))
             frames += count / c.channels
             val done = frames >= c.rate * 5
             if (now - lastUi >= 50 || done) {
+                val stereo = meter.stereo()?.input?.let {
+                    left = maxOf(left, it.left)
+                    right = maxOf(right, it.right)
+                    if (done) ChannelPeaks(left, right) else it
+                }
                 report(Probe(mic.actual?.let(::inputLabel) ?: "Вход Android", mic.info, mic.warning,
-                    frames.toFloat() / c.rate, if (done) maximum else peak, maximum, processed, done))
+                    frames.toFloat() / c.rate, if (done) maximum else meter.peak, maximum, processed, done, stereo))
                 lastUi = now
-                peak = 0f
+                meter.clearMeters()
             }
         }
     }
@@ -466,7 +471,7 @@ fun TestInput(c: Config, close: () -> Unit) {
                     Text(p.input, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(if (p.complete) "Готово" else "${(5 - p.seconds.toInt()).coerceAtLeast(1)} с", color = colors.primary)
                 }
-                Meter(if (p.complete) "Пик" else "Вход", p.peak, Modifier.fillMaxWidth())
+                Meter(if (p.complete) "Пик" else "Вход", p.peak, Modifier.fillMaxWidth(), p.stereo)
                 if (!p.complete) LinearProgressIndicator(progress = { (p.seconds / 5).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 if (p.info.isNotBlank()) Caption(p.info)
             }

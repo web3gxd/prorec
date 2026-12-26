@@ -223,6 +223,7 @@ class Capture : Service() {
         private var lowSpace = false
         private var lastData = 0L
         private var gapUntil = 0L
+        private var invalidUntil = 0L
 
         private fun mark(label: String, frame: Long = signal.frames) {
             val marks = take.marks + Mark(frame, label, "auto")
@@ -277,6 +278,7 @@ class Capture : Service() {
                     silence = false
                     clippedUntil = 0
                     outputClippedUntil = 0
+                    invalidUntil = 0
                     lostSince = 0
                 }
                 "mark" -> {
@@ -338,6 +340,7 @@ class Capture : Service() {
                 lostSince != 0L -> "Нет сигнала · восстанавливаем вход"
                 mic.muted -> mic.warning
                 lowSpace -> "Заканчивается место на телефоне"
+                take.frames < invalidUntil -> "Сбой входа · неверные отсчёты заменены тишиной"
                 take.frames < clippedUntil -> "Перегруз на входе · снизь уровень на микрофоне"
                 take.frames < outputClippedUntil -> "Пик выше 0 dBFS · снизь усиление"
                 take.frames < gapUntil -> "Возможный пропуск · метка добавлена"
@@ -346,7 +349,8 @@ class Capture : Service() {
                 processor == null -> "Ошибка обработки · пишется оригинал"
                 else -> ""
             }
-            val live = Live(take, paused, signal.peak, signal.out, processor?.autoDb ?: 0f, gain, message, signal.wave())
+            val live = Live(take, paused, signal.peak, signal.out, processor?.autoDb ?: 0f, gain, message,
+                signal.wave(), signal.stereo())
             synchronized(this@Capture) {
                 if (stopping) return
                 Session.live.value = live
@@ -433,10 +437,19 @@ class Capture : Service() {
                                     lostSince = 0
                                 }
                                 lastData = now
-                                // Preserve the exact client samples before processing the monitoring copy.
+                                // NaN or infinity from a driver must not poison the filters or the rest of the take.
+                                val bad = replaceInvalidSamples(samples, n)
+                                // Keep the clean client samples before processing the monitoring copy.
                                 floats.position(0)
                                 floats.put(samples, 0, n)
                                 output.write(bytes, 0, n * 4)
+                                if (bad >= 0) {
+                                    if (signal.frames >= invalidUntil) {
+                                        mark("Сбой входа · неверные отсчёты", signal.frames + bad / channels)
+                                        saveNow = true
+                                    }
+                                    invalidUntil = signal.frames + 4L * rate
+                                }
                                 process(n)
                             } else if (n < 0 || now - lastData > 1500) {
                                 if (lostSince == 0L) {
