@@ -204,8 +204,12 @@ private fun Storage(c: Config) {
                         setConfig(ctx, Session.config.value.copy(folder = uri.toString()))
                         note = "Ищем записи prorec…"
                     }
-                    val count = Store.importFolder(ctx, uri.toString())
-                    note = if (count > 0) "Добавлено или переподключено · $count" else "Папка подключена"
+                    var skipped = 0
+                    val count = Store.importFolder(ctx, uri.toString()) { skipped = it }
+                    note = buildString {
+                        append(if (count > 0) "Добавлено или переподключено · $count" else "Папка подключена")
+                        if (skipped > 0) append("\nПропущено · $skipped. Проверь аудио и файлы настроек рядом с ним.")
+                    }
                 } catch (_: Exception) {
                     note = "Нет доступа к папке. Проверь подключение или выбери другую."
                 } finally {

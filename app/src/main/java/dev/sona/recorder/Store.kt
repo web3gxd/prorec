@@ -103,10 +103,11 @@ object Store {
         }
         if (failed) Session.status.value = "Не все дубли удалось восстановить. Черновики сохранены в prorec"
     }
-    fun importFolder(ctx: Context, path: String): Int {
+    fun importFolder(ctx: Context, path: String, skipped: (Int) -> Unit = {}): Int {
         val count = TakeFolder(ctx.contentResolver, path).scan(
             existing = { id -> parse(File(root(ctx), "$id/take.json")) },
-            add = { t -> write(meta(ctx,t.id), t) }
+            add = { t -> write(meta(ctx,t.id), t) },
+            skipped = skipped
         )
         Session.revision.update { it + 1 }
         return count

@@ -128,28 +128,27 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
         Wave(take.peaks, Modifier.fillMaxWidth().height(62.dp).background(Ink, RoundedCornerShape(16.dp))
             .padding(8.dp), marks = take.marks, end = take.frames,
             position = hit.marker?.let { hit.startFrame.toFloat() / take.frames.coerceAtLeast(1L) })
-        if (hit.marker != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Glyph("bookmark-bold", 17, colors.primary)
-                Text(hit.marker.label, Modifier.weight(1f), fontWeight = FontWeight.Medium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(frameClock(hit.startFrame, take.config.rate), color = colors.primary, fontSize = 13.sp)
-            }
+        val marker = hit.marker
+        if (marker != null) {
+            MarkerCaption(marker, frameClock(hit.startFrame, take.config.rate), search = true)
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(take.config.short() + " · " + take.config.hz() + " · " + take.config.recipe.name,
-                    Modifier.weight(1f), color = colors.onSurfaceVariant, maxLines = 2,
+            val summary = take.config.short() + " · " + take.config.hz() + " · " + take.config.recipe.name
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Text(summary, Modifier.padding(end = 6.dp), color = colors.onSurfaceVariant, maxLines = 2,
                     overflow = TextOverflow.Ellipsis, fontSize = 13.sp, lineHeight = 17.sp)
-                if (manual != 0) {
-                    Glyph("bookmark-bold", 15, colors.primary)
-                    Text("$manual", fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {
-                        contentDescription = "Ручных меток · $manual"
-                    })
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (manual != 0) {
+                        Glyph("bookmark-bold", 15, colors.primary)
+                        Text("$manual", fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = "Ручных меток · $manual"
+                        })
+                    }
+                    if (events != 0) {
+                        Text("Авто $events", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                    Glyph("alt-arrow-right", 16)
                 }
-                if (events != 0) {
-                    Text("Авто $events", fontSize = 13.sp, color = colors.onSurfaceVariant)
-                }
-                Glyph("alt-arrow-right", 16)
             }
         }
     }
@@ -193,6 +192,48 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
                 OutlinedButton(remove, Modifier.heightIn(min = 52.dp)) { Text("Удалить") }
                 confirm(Modifier.weight(1f))
             }
+        }
+    }
+}
+
+@Composable
+private fun MarkerCaption(mark: Mark, time: String, search: Boolean = false, edit: (() -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    val automatic = mark.kind == "auto"
+    val symbol = @Composable {
+        Box(Modifier.size(if (search) 26.dp else 34.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
+            Glyph(if (automatic) "soundwave" else "bookmark-bold", if (search) 15 else 18, markColor(mark.kind))
+        }
+    }
+    val label = @Composable { modifier: Modifier ->
+        Text(mark.label, modifier, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp,
+            maxLines = if (search) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+    }
+    val stamp = @Composable { modifier: Modifier ->
+        Text(if (automatic) "$time   ·   Авто" else time, modifier, fontSize = 13.sp,
+            color = if (search) colors.primary else colors.onSurfaceVariant, lineHeight = 18.sp)
+    }
+    val pencil = @Composable {
+        if (edit != null) CircleAction("pen", "Изменить метку $time", edit, size = 17)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 144.dp * LocalDensity.current.fontScale + (if (search) 42.dp else 105.dp)
+        if (narrow) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    symbol()
+                    stamp(Modifier.weight(1f))
+                    pencil()
+                }
+                label(Modifier.padding(end = if (search) 0.dp else 8.dp, bottom = 3.dp))
+            }
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            symbol()
+            Column(Modifier.weight(1f)) {
+                label(Modifier)
+                stamp(Modifier)
+            }
+            pencil()
         }
     }
 }
@@ -479,23 +520,13 @@ private val saves=Mutex()
                 }
             }
             itemsIndexed(t.marks) { i, m ->
-                val automatic = m.kind == "auto"
                 val time = frameClock(m.frame, t.config.rate)
-                Row(
+                Box(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
                         .clickable(onClickLabel = "Перейти к метке", role = Role.Button) { jump(m.frame) }
-                        .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
                 ) {
-                    Box(Modifier.size(34.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
-                        Glyph(if (automatic) "soundwave" else "bookmark-bold", 18, markColor(m.kind))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(m.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
-                        Text(if (automatic) "$time   ·   Авто" else time, fontSize = 13.sp,
-                            color = colors.onSurfaceVariant, lineHeight = 18.sp)
-                    }
-                    CircleAction("pen", "Изменить метку $time", { index = i; open("mark") }, size = 17)
+                    MarkerCaption(m, time) { index = i; open("mark") }
                 }
             }
             item{

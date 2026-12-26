@@ -27,8 +27,8 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         return uri
     }
 
-    private fun read(uri: Uri): Take {
-        val bytes = checkNotNull(cr.openInputStream(uri)).use { stream ->
+    private fun contents(uri: Uri): ByteArray =
+        checkNotNull(cr.openInputStream(uri)).use { stream ->
             val out = ByteArrayOutputStream()
             val block = ByteArray(8192)
             while (true) {
@@ -39,10 +39,25 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
             }
             out.toByteArray()
         }
-        return Take.parse(JSONObject(bytes.toString(Charsets.UTF_8)))
-    }
+
+    private fun read(uri: Uri) = Take.parse(JSONObject(contents(uri).toString(Charsets.UTF_8)))
 
     private fun Take.portable() = copy(media = "", sidecar = "", config = config.copy(folder = "", deviceId = 0))
+
+    // A provider can interrupt either file after truncation. Never turn a failed read, a
+    // foreign document, or a future schema into permission to overwrite that document.
+    private fun inspectForUpdate(uri: Uri, expected: Take): Take? {
+        val bytes = contents(uri)
+        if (bytes.isEmpty()) return null
+        val json = try {
+            JSONObject(bytes.toString(Charsets.UTF_8))
+        } catch (e: org.json.JSONException) {
+            val known = expected.portable().json().toString().toByteArray()
+            if (bytes.size < known.size && bytes.indices.all { bytes[it] == known[it] }) return null
+            throw e
+        }
+        return Take.parse(json).also { require(it.sameSource(expected)) }
+    }
 
     private fun write(uri: Uri, t: Take) {
         val portable = t.portable()
@@ -74,13 +89,13 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         val side = checkNotNull(files[t.sideName])
         check(side != audio)
         val updated = t.copy(sidecar = side.toString())
-        val old = runCatching { read(side) }.getOrNull()
-        if (old != null) require(old.sameSource(t))
+        val old = inspectForUpdate(side, t)
         if (old == t.portable()) return updated
         // The last valid version stays readable if the provider fails after truncating the primary.
         val backup = if (t.backupName in files) {
             val uri = checkNotNull(files[t.backupName])
-            require(read(uri).sameSource(t))
+            val previous = inspectForUpdate(uri, old ?: t)
+            require(old != null || previous != null)
             uri
         } else {
             require(old != null)
@@ -159,8 +174,10 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
     }
 
     /** Re-link only missing originals. Re-selecting a folder must never overwrite edits. */
-    fun scan(existing: (String) -> Take?, add: (Take) -> Unit): Int {
+    fun scan(existing: (String) -> Take?, add: (Take) -> Unit, skipped: (Int) -> Unit): Int {
         val files = documents()
+        val namePattern = Regex("""((?:SONA|prorec)_[0-9_]{10,30})\.(?:wav|flac|(?:sona|prorec)(?:\.previous)?\.json)""")
+        val unmatched = files.keys.mapNotNull { namePattern.matchEntire(it)?.groupValues?.get(1) }.toMutableSet()
         var count = 0
         val seen = mutableSetOf<String>()
         val sidecars = files.keys.filter { it.endsWith(".json") }.sortedBy { it.endsWith(".previous.json") }
@@ -170,15 +187,18 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
             if (t.id in seen || (name != t.sideName && name != t.backupName)) continue
             val media = files[t.basename + "." + t.ext] ?: continue
             val old = existing(t.id)
-            if (old != null && (!old.sameSource(t) || old.media.isBlank() ||
-                    old.media == media.toString() || available(old.media.toUri(), old))) continue
+            if (old != null && !old.sameSource(t)) continue
             if (!available(media, t)) continue
+            unmatched.remove(t.basename)
+            seen += t.id
+            if (old != null && (old.media.isBlank() || old.media == media.toString() ||
+                    available(old.media.toUri(), old))) continue
             val current = old?.copy(audioBytes = maxOf(old.audioBytes, t.audioBytes)) ?: t.portable()
             add(current.copy(config = current.config.copy(folder = tree.toString()),
                 media = media.toString(), sidecar = side.toString()))
-            seen += t.id
             count++
         }
+        skipped(unmatched.size)
         return count
     }
 }

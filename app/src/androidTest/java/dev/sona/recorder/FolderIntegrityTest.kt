@@ -148,6 +148,40 @@ class FolderIntegrityTest {
         assertFalse(root.list().orEmpty().any { it.endsWith(".previous.json") })
     }
 
+    @Test fun interruptedBackupDoesNotBlockLaterEdits() = sandbox { root, ctx, fresh ->
+        val t = write(root, ctx)
+        val side = File(root, t.sideName)
+        val backup = File(root, t.sideName.removeSuffix(".json") + ".previous.json")
+        val edited = t.copy(title = "После сбоя")
+        for (size in listOf(0, 7, 85)) {
+            backup.writeBytes(side.readBytes().copyOf(size))
+            val name = edited.title + " · $size"
+            Store.update(ctx, edited.copy(title = name))
+            assertEquals(name, Take.parse(JSONObject(side.readText())).title)
+            assertFalse(backup.exists())
+        }
+        assertEquals(1, Store.importFolder(fresh, path(root)))
+        assertEquals("После сбоя · 85", Store.list(fresh).single().title)
+    }
+
+    @Test fun backupDoesNotAllowOverwritingAnUnknownVersion() = sandbox { root, ctx, _ ->
+        val t = write(root, ctx)
+        val side = File(root, t.sideName)
+        val backup = File(root, t.sideName.removeSuffix(".json") + ".previous.json")
+        val known = side.readText()
+        val future = JSONObject(known).put("version", 44).toString()
+        backup.writeText(known)
+        side.writeText(future)
+        Store.update(ctx, t.copy(title = "Правка"))
+        assertEquals(future, side.readText())
+        assertEquals(known, backup.readText())
+        side.writeText(known)
+        backup.writeText(future)
+        Store.update(ctx, t.copy(title = "Другая правка"))
+        assertEquals(known, side.readText())
+        assertEquals(future, backup.readText())
+    }
+
     @Test fun unknownMetadataIsNotReplacedByALocalEdit() = sandbox { root, ctx, _ ->
         val t = write(root, ctx)
         val side = File(root, t.sideName)
@@ -156,6 +190,27 @@ class FolderIntegrityTest {
         Store.update(ctx, t.copy(title = "Правка"))
         assertEquals(other, side.readText())
         assertEquals("Правка", Store.list(ctx).single().title)
+    }
+
+    @Test fun folderReportCountsIncompletePairsOnceAndExcludesExistingRecordings() = sandbox { root, ctx, fresh ->
+        val valid = write(root, ctx)
+        val truncated = write(root, ctx)
+        val missing = write(root, ctx)
+        val orphan = write(root, ctx)
+        File(root, truncated.basename + ".wav").writeBytes(byteArrayOf(1, 2, 3))
+        assertTrue(File(root, missing.sideName).delete())
+        assertTrue(File(root, orphan.basename + ".wav").delete())
+        val previous = File(root, valid.sideName.removeSuffix(".json") + ".previous.json")
+        val side = File(root, valid.sideName)
+        side.copyTo(previous)
+        side.writeText("")
+        var skipped = -1
+        assertEquals(1, Store.importFolder(fresh, path(root)) { skipped = it })
+        assertEquals(3, skipped)
+        assertEquals(valid.id, Store.list(fresh).single().id)
+        skipped = -1
+        assertEquals(0, Store.importFolder(fresh, path(root)) { skipped = it })
+        assertEquals(3, skipped)
     }
 
     @Test fun truncatedAudioWithIntactHeaderIsNotImported() {
