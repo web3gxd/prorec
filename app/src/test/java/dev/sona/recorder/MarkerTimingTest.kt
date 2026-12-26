@@ -8,6 +8,19 @@ import org.junit.rules.TemporaryFolder
 class MarkerTimingTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun mergedVideoFrameAlsoCarriesExactSourcePointsForOtherFrameRates() {
+        val marks = listOf(Mark(1632, "Авто", "auto"), Mark(2400, "Старт & стоп", "good"))
+        val file = folder.newFile("Проверка.wav")
+        val (xml, edl) = Markers.export(file, marks, 48000, 1, 480000L, 25.0, "00:00:00:00")
+        fun encoded(name: String) = java.util.Base64.getEncoder().encodeToString(name.toByteArray())
+        val data = xml.readText()
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml)
+        assertEquals(1, doc.getElementsByTagName("marker").length)
+        assertEquals("prorec · 2400/48000 s · 480000 frames", doc.getElementsByTagName("comment").item(0).textContent)
+        assertTrue(data.contains("<!--prorec group 1632:ffbf80:${encoded("Авто")} 2400:00ff00:${encoded("Старт & стоп")}-->"))
+        assertTrue(edl.readText().contains("|C:ResolveColorGreen |M:Авто / Старт & стоп"))
+    }
+
     @Test fun halfFrameAtHourThirteenIsStableAtNtscRates() {
         for ((fps, base) in listOf(23.976 to 24, 29.97 to 30, 59.94 to 60)) {
             val whole = base * 13L * 3600

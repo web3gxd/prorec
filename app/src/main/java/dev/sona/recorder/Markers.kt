@@ -2,7 +2,9 @@ package dev.sona.recorder
 
 import java.io.File
 import java.net.URI
+import java.util.Base64
 import java.util.Locale
+import java.util.zip.ZipEntry
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -15,9 +17,18 @@ internal fun exportBasename(title: String, fallback: String): String {
 }
 
 object Markers {
+    private fun color(kind: String) = when (kind) {
+        "good" -> "Green" to 0x00ff00
+        "redo" -> "Red" to 0xff0000
+        "sync" -> "Blue" to 0x0000ff
+        "custom" -> "Purple" to 0x9900ff
+        "auto" -> "Sand" to 0xffbf80
+        else -> "Yellow" to 0xffff00
+    }
+
     fun export(
         audio: File, marks: List<Mark>, rate: Int, channels: Int, frames: Long,
-        fps: Double, startTimecode: String
+        fps: Double, startTimecode: String, archiveAudio: ZipEntry? = null
     ): List<File> {
         require(rate in 8000..384000 && channels in 1..2 && frames > 0 && fps.isFinite())
         require(marks.all { it.frame in 0..frames }) { "Метка за границей аудиофайла" }
@@ -59,6 +70,11 @@ object Markers {
 <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>
 </clipitem></track></audio></media>
 """)
+            // Metadata in comments leaves the standard XMEML clip and marker fields untouched.
+            if (archiveAudio != null) {
+                require(archiveAudio.name == audio.name && archiveAudio.size > 0L && archiveAudio.crc >= 0L)
+                out.write("<!--prorec audio ${archiveAudio.size} ${archiveAudio.crc.toString(16).padStart(8, '0')}-->\n")
+            }
             edl.bufferedWriter().use { timeline ->
                 timeline.write("TITLE: ${clean(audio.name)}\r\nFCM: ${if (drop > 0) "" else "NON-"}DROP FRAME\r\n\r\n")
                 var index = 1
@@ -66,16 +82,19 @@ object Markers {
                 for ((frame, group) in points) {
                     val primary = group.firstOrNull { it.kind != "auto" } ?: group.first()
                     val label = group.joinToString(" / ") { clean(it.label).ifBlank { "Метка $index" } }
-                    val (color, rgb) = when (primary.kind) {
-                        "good" -> "Green" to 0x00ff00
-                        "redo" -> "Red" to 0xff0000
-                        "sync" -> "Blue" to 0x0000ff
-                        "custom" -> "Purple" to 0x9900ff
-                        "auto" -> "Sand" to 0xffbf80
-                        else -> "Yellow" to 0xffff00
-                    }
+                    val (color, rgb) = color(primary.kind)
                     out.write("<marker><name>${escape(label)}</name><in>$frame</in><out>-1</out>")
                     out.write("<comment>prorec · ${primary.frame}/$rate s · $frames frames</comment>")
+                    if (group.size > 1) {
+                        // Base64 keeps arbitrary UTF-8 labels (including "--") legal in an XML comment.
+                        val exact = group.joinToString(" ") { mark ->
+                            val text = clean(mark.label).ifBlank { "Метка $index" }
+                            val encoded = Base64.getEncoder().encodeToString(text.toByteArray())
+                            val tint = Markers.color(mark.kind).second.toString(16).padStart(6, '0')
+                            "${mark.frame}:$tint:$encoded"
+                        }
+                        out.write("<!--prorec group $exact-->")
+                    }
                     out.write("<color><alpha>255</alpha><red>${rgb shr 16}</red><green>${(rgb shr 8) and 255}</green><blue>${rgb and 255}</blue></color></marker>\n")
                     val a = timecode(start + frame, base, drop)
                     val b = timecode(start + frame + 1, base, drop)

@@ -149,22 +149,26 @@ object Store {
                     if (!processed) verifyOriginal(source, t, progress)
                     val media = if (processed) file else source
                     val marks = t.marks.filter { includeAuto || it.kind != "auto" }
-                    val parts = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc)
                     val zip = File(dir, file.nameWithoutExtension + "_Resolve.zip")
-                    ZipOutputStream(zip.outputStream().buffered()).use { z ->
+                    val parts = ZipOutputStream(zip.outputStream().buffered()).use { z ->
                         z.setLevel(0)
                         val size = media.length()
-                        z.putNextEntry(ZipEntry(file.name))
+                        val entry = ZipEntry(file.name)
+                        z.putNextEntry(entry)
                         val bytes = media.inputStream().use { input ->
                             input.copyAudio(z) { progress("Собираю архив", it, size) }
                         }
                         check(bytes == size && size > 0) { "Исходник изменился при экспорте" }
                         z.closeEntry()
-                        for (part in parts) {
+                        // The ZIP writer has already counted the bytes and computed the CRC for us.
+                        check(entry.size == size && entry.crc >= 0)
+                        val markers = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc, entry)
+                        for (part in markers) {
                             z.putNextEntry(ZipEntry(part.name))
                             part.inputStream().use { it.copyTo(z) }
                             z.closeEntry()
                         }
+                        markers
                     }
                     java.util.zip.ZipFile(zip).use { z ->
                         check(z.getEntry(file.name)?.size == media.length())

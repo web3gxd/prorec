@@ -1,8 +1,10 @@
 """Offline tests. No running Resolve, audio device or Python packages are needed."""
 from fractions import Fraction
 from pathlib import Path
+import base64
 import tempfile
 import unittest
+import zlib
 
 import prorec_markers as importer
 
@@ -87,6 +89,46 @@ class MarkerTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             importer.add_to_clip(self.clip)
         self.assertFalse(self.clip.markers)
+
+    def test_audio_pair_is_checked_before_writing_any_marker(self):
+        self.prepare([100, 8000, 9600])
+        payload = b"fixture" * 200000
+        signature = "<!--prorec audio {} {:08x}-->".format(len(payload), zlib.crc32(payload))
+        xml = self.xml.read_text(encoding="utf-8").replace("</clip>", signature + "</clip>")
+        self.xml.write_text(xml, encoding="utf-8")
+        for bad in [payload[:-1], payload + b"x", payload[:-1] + b"\x00"]:
+            self.audio.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                importer.add_to_clip(self.clip)
+            self.assertFalse(self.clip.markers)
+        self.audio.write_bytes(payload)
+        self.assertEqual(importer.add_to_clip(self.clip), (3, 0, 0))
+
+    def test_inconsistent_audio_lengths_abort_import(self):
+        self.prepare([2400, 4800])
+        data = self.xml.read_text(encoding="utf-8").replace("480000 frames", "479999 frames", 1)
+        self.xml.write_text(data, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            importer.add_to_clip(self.clip)
+        self.assertFalse(self.clip.markers)
+
+    def test_coincident_source_marks_split_again_at_higher_fps(self):
+        self.prepare([1800])
+        # 34 and 50 milliseconds share frame 1 at 25 fps, but not at 60 fps.
+        pair = ["1632:ffbf80:" + base64.b64encode("Авто".encode()).decode(),
+                "2400:00ff00:" + base64.b64encode("Старт & стоп".encode()).decode()]
+        signature = "<!--prorec group {}-->".format(" ".join(pair))
+        xml = self.xml.read_text(encoding="utf-8").replace("1800", "2400")
+        self.xml.write_text(xml.replace("</marker>", signature + "</marker>"), encoding="utf-8")
+        at_25 = importer.load_points(self.audio, Fraction(25))
+        self.assertEqual(list(at_25), [1])
+        self.assertEqual(at_25[1][:2], ["Green", "Авто / Старт & стоп"])
+        self.assertEqual(at_25[1][3], "prorec:2400/48000")
+        self.clip.fps = 60
+        self.assertEqual(importer.add_to_clip(self.clip), (2, 0, 0))
+        self.assertEqual(self.clip.markers[2]["name"], "Авто")
+        self.assertEqual(self.clip.markers[3]["name"], "Старт & стоп")
+        self.assertEqual(importer.add_to_clip(self.clip), (0, 2, 0))
 
 
 if __name__ == "__main__":

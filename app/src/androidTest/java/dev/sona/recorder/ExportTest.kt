@@ -76,6 +76,10 @@ class ExportTest {
                     assertEquals(3, archive.size())
                     val xml = String(bytes(audio.nameWithoutExtension + ".xml"), Charsets.UTF_8)
                     val edl = String(bytes(audio.nameWithoutExtension + ".edl"), Charsets.UTF_8)
+                    val payload = bytes(audio.name)
+                    val crc = java.util.zip.CRC32().apply { update(payload) }.value
+                    assertEquals(crc, archive.getEntry(audio.name).crc)
+                    assertTrue(xml.contains("<!--prorec audio ${payload.size} ${crc.toString(16).padStart(8, '0')}-->"))
                     assertTrue(xml.contains("<name>${audio.name}</name>"))
                     assertTrue(xml.contains("<name>Дубль</name><in>1</in>"))
                     assertTrue(xml.contains("<name>Финал</name><in>18</in>"))
