@@ -46,6 +46,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
@@ -188,7 +190,8 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
     var adding by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = c.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         dragHandle = { Box(Modifier.padding(top = 12.dp, bottom = 6.dp).size(34.dp, 4.dp)
@@ -444,6 +447,63 @@ private fun StageControl(
     }
 }
 
+@Composable
+private fun ParameterEntry(
+    title: String, value: Float, low: Float, high: Float, unit: String, step: Float,
+    dismiss: () -> Unit, apply: (Float) -> Unit
+) {
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        val text = value.num().replace('−', '-')
+        mutableStateOf(TextFieldValue(text, TextRange(0, text.length)))
+    }
+    val focus = remember { FocusRequester() }
+    val parsed = parseParameter(input.text, low, high, step)
+    val invalid = parsed == null && input.text.isNotBlank()
+    fun commit() { parsed?.let { apply(it); dismiss() } }
+    Dialog(
+        onDismissRequest = dismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        val c = MaterialTheme.colorScheme
+        Surface(
+            Modifier.safeDrawingPadding().padding(horizontal = 12.dp, vertical = 6.dp)
+                .widthIn(max = 400.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp), color = c.surfaceContainerHigh
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = input, onValueChange = { input = it }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = title },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() }),
+                        isError = invalid,
+                        shape = RoundedCornerShape(16.dp),
+                        trailingIcon = if (low < 0f) {
+                            { TextButton(onClick = {
+                                val raw = input.text.trim().replace('−', '-').removePrefix("+")
+                                val changed = if (raw.startsWith("-")) raw.drop(1) else "-$raw"
+                                input = TextFieldValue(changed, TextRange(changed.length))
+                            }, modifier = Modifier.semantics { contentDescription = "Изменить знак" }) { Text("±") } }
+                        } else null
+                    )
+                    val range = listOf("От ${low.num()} до ${high.num()}", unit).filter { it.isNotBlank() }.joinToString(" ")
+                    Text("$range · шаг ${step.num()}", Modifier.padding(top = 5.dp),
+                        style = MaterialTheme.typography.bodySmall, color = if (invalid) c.error else c.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = dismiss) { Text("Отмена") }
+                    Button(onClick = ::commit, enabled = parsed != null) { Text("Готово") }
+                }
+            }
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, rate: Int, change: (Recipe) -> Unit) {
@@ -481,48 +541,14 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, rate: Int, cha
             val start = if (log) ln(low.toFloat()) else low.toFloat()
             val end = if (log) ln(high.toFloat()) else high.toFloat()
             Slider(
-                value = if (log) ln(value) else value, valueRange = start..end,
+                state = rememberControlledSlider(if (log) ln(value) else value, start..end),
                 onValueChange = { position -> apply(if (log) exp(position) else position) },
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = label; stateDescription = formatted }
             )
-            if (exact) {
-                var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-                    val text = value.num().replace('−', '-')
-                    mutableStateOf(TextFieldValue(text, TextRange(0, text.length)))
-                }
-                val focus = remember { FocusRequester() }
-                val parsed = parseParameter(input.text, low.toFloat(), high.toFloat(), step)
-                fun commit() {
-                    if (parsed != null) {
-                        change(onChange(parsed))
-                        exact = false
-                    }
-                }
-                AlertDialog(onDismissRequest = { exact = false }, title = { Text(label) },
-                    text = {
-                        OutlinedTextField(
-                            value = input, onValueChange = { input = it }, singleLine = true,
-                            modifier = Modifier.focusRequester(focus),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { commit() }),
-                            isError = parsed == null && input.text.isNotBlank(),
-                            supportingText = { Text("От ${low.toFloat().num()} до ${high.toFloat().num()} $unit · шаг ${step.num()}") },
-                            trailingIcon = if (low.toFloat() < 0f) {
-                                { TextButton(onClick = {
-                                    val raw = input.text.trim().replace('−', '-').removePrefix("+")
-                                    val changed = if (raw.startsWith("-")) raw.drop(1) else "-$raw"
-                                    input = TextFieldValue(changed, TextRange(changed.length))
-                                }, modifier = Modifier.semantics { contentDescription = "Изменить знак" }) { Text("±") } }
-                            } else null
-                        )
-                        LaunchedEffect(Unit) { focus.requestFocus() }
-                    },
-                    confirmButton = {
-                        TextButton(enabled = parsed != null, onClick = { commit() }) { Text("Готово") }
-                    },
-                    dismissButton = { TextButton(onClick = { exact = false }) { Text("Отмена") } }
-                )
-            }
+            if (exact) ParameterEntry(
+                label, value, low.toFloat(), high.toFloat(), unit, step,
+                dismiss = { exact = false }, apply = { change(onChange(it)) }
+            )
         }
     }
     when (stage) {

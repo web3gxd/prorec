@@ -2,6 +2,7 @@ package dev.sona.recorder
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract as Docs
 import androidx.core.net.toUri
 import org.json.JSONObject
@@ -55,8 +56,23 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
 
     fun update(t: Take): Take {
         val files = documents()
-        val side = files[t.sideName] ?: if (t.sideName in files) error("Два файла настроек")
-            else create(t.sideName, "application/json")
+        val audio = checkNotNull(files[t.basename + "." + t.ext])
+        require(audio.toString() == t.media)
+        if (t.sideName !in files) {
+            // A sidecar may be missing after a manual move. Never create an orphan beside other audio.
+            check(available(audio, t))
+            val newSide = create(t.sideName, "application/json")
+            check(newSide != audio && newSide !in files.values)
+            try {
+                write(newSide, t)
+            } catch (e: Exception) {
+                runCatching { Docs.deleteDocument(cr, newSide) }
+                throw e
+            }
+            return t.copy(sidecar = newSide.toString())
+        }
+        val side = checkNotNull(files[t.sideName])
+        check(side != audio)
         val updated = t.copy(sidecar = side.toString())
         val old = runCatching { read(side) }.getOrNull()
         if (old != null) require(old.sameSource(t))
@@ -70,7 +86,7 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
             require(old != null)
             create(t.backupName, "application/json")
         }
-        check(backup != side)
+        check(backup != side && backup != audio)
         if (old != null) write(backup, old)
         write(side, t)
         runCatching { Docs.deleteDocument(cr, backup) }
@@ -104,18 +120,27 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         check(source.contentEquals(target)) { "Копия не совпадает с исходником" }
         val side = create(t.sideName, "application/json")
         check(side != uri)
-        write(side, t)
-        return t.copy(media = uri.toString(), sidecar = side.toString())
+        val saved = t.copy(media = uri.toString(), sidecar = side.toString(), audioBytes = size)
+        write(side, saved)
+        return saved
     }
 
     private fun Take.sameSource(other: Take) =
         id == other.id && created == other.created && frames == other.frames &&
             config.rate == other.config.rate && config.channels == other.config.channels &&
-            config.format == other.config.format && basename == other.basename
+            config.format == other.config.format && basename == other.basename &&
+            (audioBytes == 0L || other.audioBytes == 0L || audioBytes == other.audioBytes)
 
     private fun available(uri: Uri, t: Take) = try {
-        t.frames > 0L && cr.openInputStream(uri)?.buffered()?.use {
-            AudioFiles.matchesHeader(it, t.config.format, t.config.rate, t.config.channels, t.frames)
+        t.frames > 0L && cr.openFileDescriptor(uri, "r")?.use { fd ->
+            val size = fd.statSize.takeIf { it >= 0 } ?: runCatching {
+                cr.query(uri, arrayOf(Docs.Document.COLUMN_SIZE), null, null, null)?.use {
+                    if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+                }
+            }.getOrNull() ?: -1L
+            ParcelFileDescriptor.AutoCloseInputStream(fd).buffered().use {
+                AudioFiles.matchesStoredAudio(it, t, size)
+            }
         } == true
     } catch (_: Exception) { false }
 
@@ -148,7 +173,7 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
             if (old != null && (!old.sameSource(t) || old.media.isBlank() ||
                     old.media == media.toString() || available(old.media.toUri(), old))) continue
             if (!available(media, t)) continue
-            val current = old ?: t.portable()
+            val current = old?.copy(audioBytes = maxOf(old.audioBytes, t.audioBytes)) ?: t.portable()
             add(current.copy(config = current.config.copy(folder = tree.toString()),
                 media = media.toString(), sidecar = side.toString()))
             seen += t.id

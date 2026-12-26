@@ -15,7 +15,7 @@ import org.junit.Test
 class SafTest {
     @Test fun oldMetadataRetainsItsAudioNameAndPreset() {
         val take = Store.newTake(Config(recipe = factoryPresets[1])).copy(frames=1234L)
-        val oldJson = take.json().apply { remove("legacyName") }
+        val oldJson = take.json().apply { remove("legacyName"); remove("audioBytes") }
         val old = Take.parse(oldJson)
         assertEquals("SONA_" + old.id, old.basename)
         assertEquals(old.basename + ".sona.json", old.sideName)
@@ -50,7 +50,12 @@ class SafTest {
             assertEquals(Uri.parse(written.media), Store.original(ctx, written))
             val side = checkNotNull(ctx.contentResolver.openInputStream(Uri.parse(written.sidecar)))
                 .bufferedReader().use { Take.parse(JSONObject(it.readText())) }
-            assertEquals(take.copy(config = take.config.copy(folder = "", deviceId = 0)), side)
+            // A capture.f32 migration produces a classic float WAV (58 bytes before the PCM).
+            val expectedBytes = 58L + pcm.capacity()
+            assertEquals(expectedBytes, File(root, take.basename + ".wav").length())
+            assertEquals(expectedBytes, written.audioBytes)
+            assertEquals(take.copy(config = take.config.copy(folder = "", deviceId = 0),
+                audioBytes = expectedBytes), side)
 
             val fresh = sandbox("reader")
             assertEquals(1, Store.importFolder(fresh, path))

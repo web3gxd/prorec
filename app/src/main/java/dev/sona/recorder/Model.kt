@@ -35,7 +35,7 @@ data class Take(
     val gains:List<Gain> = emptyList(), val peaks:List<Float> = emptyList(), val input:String="",
     val autos:List<Gain> = emptyList(), val info:String="", val offset:Float=0f, val originalGain:Boolean=true,
     val media:String="", val sidecar:String="", val created:Long=System.currentTimeMillis(),
-    val legacyName:Boolean=false
+    val legacyName:Boolean=false, val audioBytes:Long=0L
 ) {
     val ext get()=if(config.format=="FLAC") "flac" else "wav"
     // Keep files and persisted URIs from 1.0 exactly where the user left them.
@@ -47,6 +47,7 @@ data class Take(
         .put("marks",JSONArray(marks.map { JSONArray().put(it.frame).put(it.label).put(it.kind) }))
         .put("gains",gains.points()).put("autos",autos.points()).put("peaks",JSONArray(peaks))
         .put("offset",offset.toDouble()).put("originalGain",originalGain).put("media",media).put("sidecar",sidecar)
+        .put("audioBytes",audioBytes)
     companion object {
         fun parse(o:JSONObject):Take {
             val p=o.optJSONArray("peaks")
@@ -61,7 +62,8 @@ data class Take(
                 line("gains"),List(p?.length()?:0){p!!.getDouble(it).toFloat()},o.optString("input"),
                 line("autos"),o.optString("info"),o.optDouble("offset",0.0).toFloat(),
                 o.optBoolean("originalGain",true),o.optString("media"),o.optString("sidecar"),o.optLong("created"),
-                o.optBoolean("legacyName",true))
+                o.optBoolean("legacyName",true),o.optLong("audioBytes",0L))
+            require(take.audioBytes >= 0L)
             require(take.offset in -24f..24f && take.title.length <= 256)
             require(take.peaks.all { it in 0f..1f })
             require(take.marks.all { it.frame in 0..frames && it.label.length <= 512 })

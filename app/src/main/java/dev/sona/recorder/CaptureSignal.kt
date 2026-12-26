@@ -76,6 +76,11 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
     fun overview(): List<Float> = if (frames > overview.size * span) overview + bin else overview.toList()
 }
 
+/** Keep reads short. A large AudioRecord buffer buys time when the client cannot run. */
+internal fun captureBuffers(bytesPerSecond: Int, minimum: Int) =
+    listOf(bytesPerSecond * 4, bytesPerSecond * 2, bytesPerSecond / 2)
+        .map { maxOf(minimum * 2, it) }.distinct().toIntArray()
+
 /** Compare successive drained buffers, so a backlog and long-term clock drift are not gaps. */
 internal class CaptureClock(private val rate: Int) {
     private var anchorMs = -1L
@@ -83,6 +88,8 @@ internal class CaptureClock(private val rate: Int) {
     private var nextMs = 0L
     private var lastFrame = -1L
     private var suspect = false
+    var gapFrame = 0L
+        private set
 
     fun reset(frame: Long) {
         anchorMs = -1L
@@ -98,6 +105,8 @@ internal class CaptureClock(private val rate: Int) {
         val lag = if (anchorMs < 0) 0L else nowMs - anchorMs - (frames - anchorFrame) * 1000 / rate
         if (lag > 250 && !suspect) {
             suspect = true
+            // Wait for a second measurement but keep the earliest observation for the editor.
+            gapFrame = frames
             return 0
         }
         anchorMs = nowMs

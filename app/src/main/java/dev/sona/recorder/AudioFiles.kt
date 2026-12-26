@@ -118,6 +118,28 @@ object AudioFiles {
             readHeader(DataInputStream(input)).matches(format, rate, channels, frames)
         } catch (_: Exception) { false }
 
+    /** A valid header alone does not establish that the last data block reached the provider. */
+    internal fun matchesStoredAudio(input: InputStream, take: Take, size: Long): Boolean {
+        val header = readHeader(DataInputStream(input))
+        val c = take.config
+        if (!header.matches(c.format, c.rate, c.channels, take.frames)) return false
+        if (header.fileBytes > 0 && take.audioBytes > 0 && header.fileBytes != take.audioBytes) return false
+        // Old FLAC metadata has no encoded length. Full decoding still runs before export.
+        val expected = maxOf(header.fileBytes, take.audioBytes)
+        if (expected == 0L) return input.read() != -1
+        if (size >= 0L) return size == expected
+
+        // Only a pipe with no size advertised by its provider needs a sequential count.
+        var left = expected - if (header.format == "FLAC") 42L else header.dataOffset
+        val block = ByteArray(64 * 1024)
+        while (left > 0) {
+            val n = input.read(block, 0, minOf(block.size.toLong(), left).toInt())
+            if (n <= 0) return false
+            left -= n
+        }
+        return left == 0L && input.read() == -1
+    }
+
     fun verify(file: File, format: String, rate: Int, channels: Int, frames: Long): Boolean =
         try {
             val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }

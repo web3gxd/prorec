@@ -129,12 +129,18 @@ internal class Mic(private val context: Context, private val config: Config) : C
                 // This is headroom for scheduling/storage stalls. Reads still request only 10 ms.
                 val perSecond = config.rate * bytes * config.channels
                 val builder = AudioRecord.Builder().setAudioSource(src).setAudioFormat(format)
-                val r = try {
-                    builder.setBufferSizeInBytes(maxOf(2 * min, 2 * perSecond)).build()
-                } catch (_: UnsupportedOperationException) {
-                    // Some audio servers have a smaller shared-memory budget per track.
-                    builder.setBufferSizeInBytes(maxOf(2 * min, perSecond / 2)).build()
+                var accepted: AudioRecord? = null
+                for (capacity in captureBuffers(perSecond, min)) {
+                    try {
+                        accepted = builder.setBufferSizeInBytes(capacity).build()
+                        break
+                    } catch (_: UnsupportedOperationException) {
+                        // Some audio servers have a smaller shared-memory budget per track.
+                    } catch (_: IllegalArgumentException) {
+                        // Drivers may reject a particular buffer size before opening the input.
+                    }
                 }
+                val r = accepted ?: continue
                 recorder = r
                 attempts = 0
                 requestedId = 0

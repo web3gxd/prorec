@@ -197,7 +197,7 @@ private val saves=Mutex()
                     Wave(t.peaks,Modifier.fillMaxWidth().padding(vertical=10.dp).height(102.dp).pointerInput(t.frames){
                         detectTapGestures { seek((t.frames * (it.x.toDouble() / size.width)).roundToLong()) }
                     },marks=t.marks,end=t.frames,position=progress)
-                    Slider(progress, { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
+                    Slider(rememberControlledSlider(progress), { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
                         Modifier.fillMaxWidth().heightIn(min = 40.dp),
                         onValueChangeFinished = { dragging?.let { seek(it) }; dragging = null }, colors=SliderDefaults.colors(thumbColor=Mint,activeTrackColor=Mint,inactiveTrackColor=Color(0xff54486b)))
                     Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -228,7 +228,7 @@ private val saves=Mutex()
                             Text("Поправка усиления",Modifier.weight(1f),fontSize=14.sp)
                             Text(gainText(offset),color=colors.primary,fontWeight=FontWeight.SemiBold)
                         }
-                        Slider(offset,{offset=(it*2).roundToInt()/2f},valueRange=-24f..24f,onValueChangeFinished={save(t.copy(offset=offset));mix=true},modifier=Modifier.height(32.dp))
+                        Slider(rememberControlledSlider(offset,-24f..24f),{offset=(it*2).roundToInt()/2f},onValueChangeFinished={save(t.copy(offset=offset));mix=true},modifier=Modifier.height(32.dp))
                         Row(verticalAlignment=Alignment.CenterVertically){
                             Text("Усиление из дубля",Modifier.weight(1f),fontSize=14.sp)
                             Switch(t.originalGain,{save(t.copy(originalGain=it));mix=true})

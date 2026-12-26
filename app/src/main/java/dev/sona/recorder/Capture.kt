@@ -216,9 +216,12 @@ class Capture : Service() {
         private var wasMuted = false
         private var lowSpace = false
         private var lastData = 0L
+        private var gapUntil = 0L
 
         private fun mark(label: String, frame: Long = signal.frames) {
-            take = take.copy(marks = take.marks + Mark(frame, label, "auto"))
+            val marks = take.marks + Mark(frame, label, "auto")
+            take = take.copy(marks = if (frame < (take.marks.lastOrNull()?.frame ?: 0L))
+                marks.sortedBy { it.frame } else marks)
         }
 
         private fun reportRoute() {
@@ -329,6 +332,7 @@ class Capture : Service() {
                 lowSpace -> "Заканчивается место на телефоне"
                 take.frames < clippedUntil -> "Перегруз на входе · снизь уровень на микрофоне"
                 take.frames < outputClippedUntil -> "Пик выше 0 dBFS · снизь усиление"
+                take.frames < gapUntil -> "Возможный пропуск · метка добавлена"
                 mic.warning.isNotEmpty() -> mic.warning
                 silence -> "Тишина"
                 processor == null -> "Ошибка обработки · пишется оригинал"
@@ -399,12 +403,15 @@ class Capture : Service() {
                                 continue
                             }
                             val n = try {
-                                if (elapsedRealtime() >= nextRoute) {
+                                // Drain the audio server before making any potentially slow routing queries.
+                                var count = mic.read(samples)
+                                if (count == 0 && elapsedRealtime() >= nextRoute) {
                                     mic.refresh()
                                     reportRoute()
                                     nextRoute = elapsedRealtime() + 250
+                                    count = mic.read(samples)
                                 }
-                                mic.read(samples)
+                                count
                             } catch (e: RuntimeException) {
                                 if (e is SecurityException) throw e
                                 -1
@@ -437,7 +444,8 @@ class Capture : Service() {
                                 if (lostSince == 0L && signal.frames > 0) {
                                     val gap = clock.drained(lastData, signal.frames)
                                     if (gap > 0) {
-                                        mark("Возможный пропуск около $gap мс")
+                                        mark("Возможный пропуск около $gap мс", clock.gapFrame)
+                                        gapUntil = signal.frames + rate * 4
                                         saveNow = true
                                     }
                                 }

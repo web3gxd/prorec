@@ -91,7 +91,26 @@ class CaptureSignalTest {
         assertEquals(0L, clock.drained(1200, 24_000))
         assertEquals(0L, clock.drained(1500, 24_000))
         assertEquals(700L, clock.drained(1550, 40_800))
+        assertEquals(24_000L, clock.gapFrame)
         assertEquals(0L, clock.drained(2050, 64_800))
+    }
+
+    @Test fun gapLocationUsesFirstObservationAndIsClearedWhenBacklogDrains() {
+        val clock = CaptureClock(48_000)
+        clock.drained(0, 0)
+        assertEquals(0L, clock.drained(900, 12_000))
+        assertEquals(0L, clock.drained(1200, 57_600))
+        assertEquals(0L, clock.drained(2020, 74_880))
+        assertEquals(460L, clock.drained(2280, 87_360))
+        assertEquals(74_880L, clock.gapFrame)
+        clock.reset(87_360L)
+        assertEquals(0L, clock.drained(6_000, 88_320L))
+    }
+
+    @Test fun recordingBuffersLeaveHeadroomAndAlwaysIncludeTheDeviceMinimum() {
+        assertArrayEquals(intArrayOf(768000, 384000, 96000), captureBuffers(192000, 4096))
+        assertArrayEquals(intArrayOf(3072000, 1536000, 384000), captureBuffers(768000, 4096))
+        assertArrayEquals(intArrayOf(768000, 400000), captureBuffers(192000, 200000))
     }
 
     @Test fun sixHoursAt96kWithClockDriftDoNotAccumulateFalseGaps() {

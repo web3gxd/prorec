@@ -74,7 +74,7 @@ class MainActivity:ComponentActivity(){
                 isAppearanceLightStatusBars=!dark
                 isAppearanceLightNavigationBars=!dark
             }}
-            MaterialTheme(colorScheme=colors) {
+            MaterialExpressiveTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background,contentColor=colors.onBackground) {
                     Prorec(mode){mode=it;prefs.edit { putInt("mode",it) }}
                 }
@@ -185,9 +185,15 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
         extra()
     }
 }
+// The engine and the precision buttons can both change the value outside a drag.
+@Composable
+internal fun rememberControlledSlider(value: Float, range: ClosedFloatingPointRange<Float> = 0f..1f): SliderState =
+    remember(range) { SliderState(value, trackRange = range) }.also { it.value = value }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Sheet(title:String,close:()->Unit,content:@Composable ColumnScope.()->Unit){
-    ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+    ModalBottomSheet(onDismissRequest=close,sheetState=rememberBottomSheetState(
+        SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         shape=RoundedCornerShape(topStart=34.dp,topEnd=34.dp),containerColor=MaterialTheme.colorScheme.surface,
         dragHandle={BottomSheetDefaults.DragHandle(Modifier.padding(0.dp))}){
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=26.dp).imePadding(),verticalArrangement=Arrangement.spacedBy(12.dp)){

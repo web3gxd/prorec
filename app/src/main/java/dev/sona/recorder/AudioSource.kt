@@ -23,6 +23,10 @@ internal fun <T> withSource(
     if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw FileNotFoundException("Запись недоступна")
     val fd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException()
     return fd.use {
+        fun checkLength(size: Long) {
+            check(t.audioBytes == 0L || size == t.audioBytes) { "Размер исходника изменился" }
+        }
+        if (fd.statSize >= 0L) checkLength(fd.statSize)
         val link = File("/proc/self/fd/${fd.fd}")
         val seekable = runCatching {
             fd.statSize > 0 && Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_SET) == 0L &&
@@ -35,6 +39,7 @@ internal fun <T> withSource(
             ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
                 copy.outputStream().use { out -> input.copyAudio(out) { checkRunning() } }
             }
+            checkLength(copy.length())
             checkRunning()
             useSource(copy)
         } finally {

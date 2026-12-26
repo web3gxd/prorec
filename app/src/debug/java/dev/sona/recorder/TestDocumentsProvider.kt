@@ -47,7 +47,7 @@ class TestDocumentsProvider : DocumentsProvider() {
         if (mode == "r" && target.extension == "wav" && File(target.parentFile, "corrupt-wave").exists()) {
             java.io.RandomAccessFile(target, "rw").use { it.writeByte(0) }
         }
-        if (mode == "r" && target.extension == "wav" && File(target.parentFile, "pipe-wave").exists()) {
+        if (mode == "r" && target.extension in setOf("wav", "flac") && File(target.parentFile, "pipe-wave").exists()) {
             val pipe = ParcelFileDescriptor.createReliablePipe()
             kotlin.concurrent.thread(name = "test document stream") {
                 runCatching {
@@ -76,7 +76,7 @@ class TestDocumentsProvider : DocumentsProvider() {
                     Document.COLUMN_DOCUMENT_ID -> id
                     Document.COLUMN_DISPLAY_NAME -> if (target.extension == "wav" &&
                         File(target.parentFile, "rename-wave").exists()) "renamed.wav" else target.name
-                    Document.COLUMN_SIZE -> target.length()
+                    Document.COLUMN_SIZE -> if (File(target.parentFile, "no-size").exists()) null else target.length()
                     Document.COLUMN_MIME_TYPE -> when {
                         target.isDirectory -> Document.MIME_TYPE_DIR
                         target.extension == "json" -> "application/json"

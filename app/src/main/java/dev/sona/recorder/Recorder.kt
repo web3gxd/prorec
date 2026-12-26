@@ -434,7 +434,7 @@ private fun ActionTile(icon: String, label: String, large: Boolean, source: Muta
 @Composable fun GainControl(value:Float,change:(Float)->Unit){
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
         IconButton(onClick={change((value-.5f).coerceAtLeast(-24f))}){Text("−",fontSize=25.sp,modifier=Modifier.semantics{contentDescription="Убавить усиление"})}
-        Slider(value=value.coerceIn(-24f,24f),onValueChange={change((it*2).roundToInt()*.5f)},valueRange=-24f..24f,
+        Slider(state=rememberControlledSlider(value,-24f..24f),onValueChange={change((it*2).roundToInt()*.5f)},
             modifier=Modifier.weight(1f).semantics{contentDescription="Усиление";stateDescription=gainText(value)})
         IconButton(onClick={change((value+.5f).coerceAtMost(24f))}){Text("+",fontSize=24.sp,modifier=Modifier.semantics{contentDescription="Добавить усиление"})}
     }

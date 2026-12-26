@@ -32,8 +32,8 @@ class FolderIntegrityTest {
         }
     }
 
-    private fun write(root: File, ctx: Context): Take {
-        val t = Store.newTake(Config(folder=path(root))).copy(frames=1234L,
+    private fun write(root: File, ctx: Context, format: String = "WAV32"): Take {
+        val t = Store.newTake(Config(folder=path(root), format = format)).copy(frames=1234L,
             marks = listOf(Mark(72, "Сцена 2", "sync")))
         Store.checkpoint(ctx,t)
         Store.openCapture(ctx,t).use { it.write(ByteArray(1234*4)) }
@@ -128,6 +128,60 @@ class FolderIntegrityTest {
         assertEquals(edited.title,recovered.title)
         assertEquals(4.5f, recovered.offset, 0f)
         assertTrue(root.list().orEmpty().none { it.endsWith(".previous.json") })
+    }
+
+    @Test fun deletedSettingsCanBeRebuiltOnlyBesideTheMatchingAudio() = sandbox { root, ctx, fresh ->
+        val t = write(root, ctx)
+        val side = File(root, t.sideName)
+        val original = File(root, t.basename + ".wav")
+        val moved = File(root, "away.wav")
+        assertTrue(side.delete())
+        assertTrue(original.renameTo(moved))
+        val edited = t.copy(title = "После возврата входа", offset = -2f)
+        Store.update(ctx, edited)
+        assertFalse(side.exists())
+        assertEquals(edited, Store.list(ctx).single())
+        assertTrue(moved.renameTo(original))
+        Store.update(ctx, edited)
+        assertEquals(1, Store.importFolder(fresh, path(root)))
+        assertEquals(edited.title, Store.list(fresh).single().title)
+        assertFalse(root.list().orEmpty().any { it.endsWith(".previous.json") })
+    }
+
+    @Test fun unknownMetadataIsNotReplacedByALocalEdit() = sandbox { root, ctx, _ ->
+        val t = write(root, ctx)
+        val side = File(root, t.sideName)
+        val other = """{"version":42,"other":"keep"}"""
+        side.writeText(other)
+        Store.update(ctx, t.copy(title = "Правка"))
+        assertEquals(other, side.readText())
+        assertEquals("Правка", Store.list(ctx).single().title)
+    }
+
+    @Test fun truncatedAudioWithIntactHeaderIsNotImported() {
+        for (format in listOf("WAV32", "WAV24", "FLAC")) sandbox { root, ctx, fresh ->
+            val t = write(root, ctx, format)
+            assertEquals(format, t.config.format)
+            val audio = File(root, t.basename + "." + t.ext)
+            val original = audio.readBytes()
+            val side = File(root, t.sideName)
+            Store.update(ctx, t.copy(offset = 2f))
+            audio.writeBytes(original.copyOf(original.size - 1))
+            assertEquals(format, 0, Store.importFolder(fresh, path(root)))
+            assertTrue(runCatching { withSource(ctx, t) { it.length() } }.isFailure)
+            if (t.ext == "wav") {
+                val old = JSONObject(side.readText()).apply { remove("audioBytes") }
+                side.writeText(old.toString())
+            }
+            assertTrue(File(root, "pipe-wave").createNewFile())
+            assertEquals(0, Store.importFolder(fresh, path(root)))
+            assertTrue(File(root, "no-size").createNewFile())
+            assertEquals(0, Store.importFolder(fresh, path(root)))
+            assertTrue(runCatching { withSource(ctx, t) { it.length() } }.isFailure)
+            audio.writeBytes(original)
+            assertEquals(1, Store.importFolder(fresh, path(root)))
+            assertEquals(2f, Store.list(fresh).single().offset, 0f)
+        }
     }
 
     @Test fun mismatchedHeaderAndBadTimelineAreNotImported() = sandbox { root, ctx, fresh ->
