@@ -8,6 +8,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -35,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -123,7 +128,7 @@ private fun Float.num(): String {
         (if (n % 10 == 0) "" else "," + abs(n) % 10)
 }
 
-private fun Float.signed() = (if (this > 0) "+" else "") + num()
+private fun Float.signed() = (if ((this * 10).roundToInt() > 0) "+" else "") + num()
 
 private fun Recipe.summary(s: Stage) = when (s) {
     Stage.HIGH -> "${cutoff.num()} Гц · 12 дБ/окт"
@@ -176,7 +181,15 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
         expanded = null
         editor = false
     }
-    val close = { if (editor) choose(chosen) else onDismiss() }
+    val dirty by rememberUpdatedState(editor && (draft != seed || name != replace?.name.orEmpty()))
+    var discard by rememberSaveable { mutableStateOf(false) }
+    val close = {
+        when {
+            dirty -> discard = true
+            editor -> choose(chosen)
+            else -> onDismiss()
+        }
+    }
     val factoryIndex = factoryPresets.indexOf(chosen)
     val nameError = when {
         name.trim().length > 48 -> "В названии допустимо до 48 знаков"
@@ -189,9 +202,15 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
     val steps = if (current.bypass) listOf(Stage.DRY) else current.chain.map { Stage.valueOf(it.name) }
     var adding by remember { mutableStateOf(false) }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dirty) discard = true else onDismiss() },
         sheetState = rememberBottomSheetState(
-            SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded),
+            confirmValueChange = { target ->
+                if (target == SheetValue.Hidden && dirty) {
+                    discard = true
+                    false
+                } else true
+            }),
         containerColor = c.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         dragHandle = { Box(Modifier.padding(top = 12.dp, bottom = 6.dp).size(34.dp, 4.dp)
@@ -324,6 +343,15 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
                 }
             }
         }
+    }
+    if (discard) {
+        AlertDialog(onDismissRequest = { discard = false }, title = { Text("Отменить правки?") },
+            text = { Text("Изменения пресета ещё не сохранены.") },
+            confirmButton = {
+                TextButton({ discard = false; choose(chosen) }) { Text("Отменить правки", color = c.error) }
+            },
+            dismissButton = { TextButton({ discard = false }) { Text("К редактору") } }
+        )
     }
     delete?.let { item ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("Удалить «${item.name}»?") },
@@ -608,42 +636,52 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, rate: Int, cha
 @Composable
 private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) {
     val c = MaterialTheme.colorScheme
-    val isEq = stage == Stage.EQ
-    val frequency = isEq || stage == Stage.HIGH
-    val upperHz = effectiveHz(20000f, nyquistRate)
-    val span = max(24.0, r.bands.sumOf { abs(it.gain.toDouble()) })
-    val low = if (isEq) -span else if (frequency) -36.0 else -72.0
-    val high = if (isEq) span else if (frequency) 6.0 else 12.0
-    val filters = remember(r, stage, nyquistRate) {
-        when (stage) {
-            Stage.HIGH -> listOf(Biquad(nyquistRate, 1, r.cutoff, .70710678f))
-            Stage.EQ -> r.bands.map { Biquad(nyquistRate, 1, it.hz, it.q, it.gain) }
-            else -> emptyList()
-        }
+    val curve = remember(r, stage, nyquistRate) { ResponseCurve(r, Effect.valueOf(stage.name), nyquistRate) }
+    // A moving cursor should never rebuild hundreds of filter responses on every frame.
+    val values = remember(curve) { DoubleArray(301) { curve.output(curve.input(it / 300.0)) } }
+    var cursor by rememberSaveable(stage) { mutableDoubleStateOf(Double.NaN) }
+    val x = if (cursor.isNaN()) curve.position(curve.initial) else cursor
+    val input = curve.input(x)
+    val level = curve.output(input)
+    val caption = when {
+        curve.frequency -> "АЧХ · " + (nyquistRate / 1000f).num() + " кГц"
+        stage == Stage.LEVEL -> "Вход RMS → выход"
+        else -> "Вход → выход"
     }
-    fun transfer(input: Double) = when (stage) {
-        Stage.HIGH, Stage.EQ -> filters.sumOf { it.responseDb(input / nyquistRate) }
-        Stage.COMP -> input + r.compressionDb(input) + r.makeup
-        Stage.LEVEL -> input + if (input <= r.gate) 0.0 else
-            (r.target - input).coerceIn(-r.range.toDouble(), r.range.toDouble())
-        Stage.TRIM -> input + r.trim
-        Stage.LIMIT -> min(input, r.ceiling.toDouble())
-        Stage.DRY -> input
+    val readout = if (curve.frequency)
+        "${input.roundToInt()} Гц  ·  ${level.toFloat().signed()} дБ"
+    else "${input.toFloat().signed()} → ${level.toFloat().signed()} dBFS"
+    fun inspect(at: Float, width: Int) {
+        if (width > 0) cursor = (at.toDouble() / width).coerceIn(0.0, 1.0)
     }
+    val diagram = remember { BringIntoViewRequester() }
+    LaunchedEffect(stage) { diagram.bringIntoView() }
     val corner = RoundedCornerShape(16.dp)
-    val caption = if (frequency) "АЧХ · $nyquistRate Гц · дБ" else "Вход → выход · dBFS"
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).background(c.surfaceContainerLow, corner).padding(10.dp)) {
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(diagram).padding(bottom = 10.dp).background(c.surfaceContainerLow, corner).padding(10.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(caption, fontSize = 11.sp, color = c.onSurfaceVariant)
-            Text("${low.toFloat().num()} … ${high.toFloat().signed()}", fontSize = 11.sp, color = c.onSurfaceVariant)
+            Text(readout, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ink)
         }
         Canvas(Modifier.fillMaxWidth().padding(vertical = 5.dp).height(98.dp)
-            .semantics { contentDescription = "График · " + stage.label }) {
+            .pointerInput(stage) { detectTapGestures { inspect(it.x, size.width) } }
+            .pointerInput(stage) {
+                detectHorizontalDragGestures(onDragStart = { inspect(it.x, size.width) }) { change, _ ->
+                    inspect(change.position.x, size.width)
+                }
+            }
+            .semantics {
+                contentDescription = "График · " + stage.label
+                stateDescription = readout
+                progressBarRangeInfo = ProgressBarRangeInfo(x.toFloat(), 0f..1f)
+                setProgress { value ->
+                    if (!value.isFinite()) false
+                    else { cursor = value.toDouble().coerceIn(0.0, 1.0); true }
+                }
+            }) {
             val width = size.width
             val height = size.height
             val grid = c.outline.copy(alpha = .18f)
-            fun y(v: Double) = (height * ((high - v) / (high - low)).coerceIn(0.0, 1.0)).toFloat()
-            fun x(v: Double) = (width * if (frequency) ln(v / 20) / ln(upperHz / 20) else (v - low) / (high - low)).toFloat()
+            fun y(v: Double) = (height * ((curve.high - v) / (curve.high - curve.low)).coerceIn(0.0, 1.0)).toFloat()
             for (i in 0..4) {
                 val gy = height * i / 4
                 drawLine(grid, Offset(0f, gy), Offset(width, gy))
@@ -653,34 +691,28 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
                 drawLine(grid, Offset(gx, 0f), Offset(gx, height))
             }
             drawLine(c.outline.copy(alpha = .55f), Offset(0f, y(0.0)), Offset(width, y(0.0)), 1.dp.toPx())
-            if (!frequency) drawLine(c.outline.copy(alpha = .5f), Offset(0f, height), Offset(width, 0f), 1.dp.toPx())
+            if (!curve.frequency) drawLine(c.outline.copy(alpha = .5f), Offset(0f, height), Offset(width, 0f), 1.dp.toPx())
             val path = Path()
-            for (i in 0..300) {
-                val t = i / 300.0
-                val value = if (frequency) 20 * (upperHz / 20).pow(t) else low + t * (high - low)
-                val gy = y(transfer(value))
-                if (i == 0) path.moveTo(0f, gy) else path.lineTo(width * i / 300, gy)
-            }
+            path.moveTo(0f, y(values.first()))
+            for (i in 1..values.lastIndex) path.lineTo(width * i / values.lastIndex, y(values[i]))
             drawPath(path, ink, style = Stroke(width = 2.4.dp.toPx()))
-            fun dot(v: Double) {
-                val point = Offset(x(v), y(transfer(v)))
-                drawCircle(c.surfaceContainerLow, 5.dp.toPx(), point)
-                drawCircle(ink, 3.6.dp.toPx(), point)
+            for (anchor in curve.anchors) {
+                val point = Offset(width * curve.position(anchor).toFloat(), y(curve.output(anchor)))
+                drawCircle(c.surfaceContainerLow, 4.dp.toPx(), point)
+                drawCircle(ink, 2.6.dp.toPx(), point)
             }
-            when (stage) {
-                Stage.EQ -> r.bands.forEach { dot(effectiveHz(it.hz, nyquistRate)) }
-                Stage.HIGH -> dot(r.cutoff.toDouble())
-                Stage.COMP -> dot(r.threshold.toDouble())
-                Stage.LEVEL -> dot(r.target.toDouble())
-                Stage.LIMIT -> dot(r.ceiling.toDouble())
-                else -> Unit
-            }
+            val gx = width * x.toFloat()
+            val point = Offset(gx, y(level))
+            drawLine(ink.copy(alpha = .6f), Offset(gx, 0f), Offset(gx, height), 1.dp.toPx())
+            drawCircle(ink.copy(alpha = .18f), 10.dp.toPx(), point)
+            drawCircle(c.surfaceContainerLow, 6.dp.toPx(), point)
+            drawCircle(ink, 4.5.dp.toPx(), point)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val compact = LocalDensity.current.fontScale > 1.25f
             val labels = when {
-                frequency && (compact || upperHz < 20000) -> listOf("20 Гц", "${upperHz.roundToInt()} Гц")
-                frequency -> listOf("20 Гц", "200", "2к", "20 кГц")
+                curve.frequency && (compact || curve.upperHz < 20000) -> listOf("20 Гц", "${curve.upperHz.roundToInt()} Гц")
+                curve.frequency -> listOf("20 Гц", "200", "2к", "20 кГц")
                 compact -> listOf("−72", "+12")
                 else -> listOf("−72", "−44", "−16", "+12")
             }
