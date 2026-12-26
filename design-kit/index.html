@@ -272,6 +272,57 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
 @media(max-width:980px){header{height:74px}.hero{grid-template-columns:1fr minmax(365px,1fr);gap:22px}.panel{padding:12px}nav{gap:14px}main,header,footer{padding-inline:3vw}.pill button{padding:0 12px}}
 @media(max-width:795px){.hero,.heading,.type{grid-template-columns:1fr}.heading p{justify-self:start}.hero{padding-block:28px 32px}.panel{width:100%;padding:20px}.lede{margin:16px 0 20px;max-width:100%}.details{min-height:0;margin-top:19px;max-width:100%}main,header,footer{max-width:610px;padding-inline:20px}nav{display:none}.eyebrow{margin-bottom:14px}.colors{grid-template-columns:repeat(2,1fr)}section.group{padding:40px 0}.heading{margin-bottom:18px}}
 @media(max-width:460px){.panel{padding:0;background:transparent}.phone{padding:8px 0 0;box-shadow:none}.hero{gap:26px}.eyebrow{font-size:13px}.brand svg{height:32px}.toggle button{width:40px;min-height:40px;height:40px}.monitor{padding:14px 13px}.monitor .row b{font-size:10px}.monitor .row>span{font-size:12px}.pill button{font-size:13px}.action{width:68px}.big{width:78px}.swatch div{padding:10px;height:86px}.swatch strong,.swatch code{margin-left:3px;font-size:12px}#cover{border-radius:10px}}
+.bar .glyph{color:var(--ink)}
+.bar .glyph svg{height:30px;width:129px}
+#channels{display:inline-flex;align-items:center;gap:6px;min-height:42px}
+#channels svg{width:15px;height:15px}
+.meter+.meter{margin-top:2px}
+.meter{grid-template-columns:42px 12px minmax(0,1fr) 39px;line-height:1.28;padding-block:4px;row-gap:0}
+.meter>span{grid-row:1/3}
+.meter .channel{grid-column:2;font-weight:600;color:var(--lilac);font-size:10px}
+.meter .track{grid-column:3}
+.meter output{grid-column:4}
+.meter.mono .track{grid-column:2/4}
+.meter.mono>span{grid-row:1}
+.meter:not(.mono) i{height:7px}
+#slider{appearance:none;-webkit-appearance:none;background:transparent;--fill:56.25%}
+#slider::-webkit-slider-runnable-track{height:14px;border-radius:20px;background:linear-gradient(to right,var(--accent) calc(var(--fill) - 6px),transparent calc(var(--fill) - 6px) calc(var(--fill) + 6px),var(--line) calc(var(--fill) + 6px))}
+#slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:4px;height:37px;border-radius:6px;margin-top:-11px;background:var(--accent)}
+#slider::-moz-range-track{height:14px;border-radius:20px;background:linear-gradient(to right,var(--accent) calc(var(--fill) - 6px),transparent calc(var(--fill) - 6px) calc(var(--fill) + 6px),var(--line) calc(var(--fill) + 6px))}
+#slider::-moz-range-thumb{width:4px;height:37px;border:0;border-radius:6px;background:var(--accent)}
+.chain{display:grid;grid-template-columns:minmax(275px,.87fr) minmax(0,1.35fr);gap:18px}
+.stages{display:grid;gap:4px}
+.stages button{display:grid;grid-template-columns:50px 1fr 22px;gap:3px 14px;padding:18px 22px;align-items:center;text-align:left;background:var(--card);border-radius:8px;color:var(--ink)}
+.stages button:first-child{border-top-left-radius:30px;border-top-right-radius:30px}
+.stages button:last-child{border-bottom-left-radius:30px;border-bottom-right-radius:30px}
+[data-fx=filter],.scope[data-block=filter]{--tint:var(--pr-primary-container);--tone:var(--pr-on-primary-container)}
+[data-fx=compressor],.scope[data-block=compressor]{--tint:var(--pr-dynamic-container);--tone:var(--pr-on-dynamic-container)}
+[data-fx=limiter],.scope[data-block=limiter]{--tint:var(--pr-level-container);--tone:var(--pr-on-level-container)}
+.stages [aria-pressed=true]{background:var(--tint);color:var(--tone)}
+.stages svg{grid-row:1/3;width:48px;height:48px;padding:10px;background:var(--tint);color:var(--tone);border-radius:19px}
+.stages [aria-pressed=true] svg{background:var(--tone);color:var(--tint);border-radius:50%}
+.stages b{line-height:1.3;font-size:clamp(16px,1.6vw,19px);align-self:end;font-weight:620;letter-spacing:-.02em}
+.stages small{font-size:14px;align-self:start;color:var(--muted)}
+.stages [aria-pressed=true] small{color:inherit}
+.stages button:after{content:"";grid-column:3;grid-row:1/3;width:8px;height:8px;border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg);justify-self:center;opacity:.5}
+.stages [aria-pressed=true]:after{transform:rotate(135deg);opacity:1}
+.scope{border-radius:32px;padding:clamp(20px,2.4vw,36px);background:var(--card);display:grid;align-content:center;gap:10px}
+.scope .row{font-size:16px;font-weight:560;flex-wrap:wrap}
+.scope output{font-weight:620;background:var(--tint);color:var(--tone);border-radius:24px;padding:5px 13px}
+.plot{position:relative;color:var(--tone);margin:7px 0 0;border-radius:3px;height:clamp(136px,14vw,200px)}
+.plot svg{width:100%;height:100%;overflow:visible}
+.plot path{fill:none;stroke-width:3;stroke:currentColor;vector-effect:non-scaling-stroke;stroke-linecap:round}
+.plot .grid{stroke:var(--line);stroke-width:1}
+.plot .ref{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 5;opacity:.65}
+.plot i{position:absolute;top:0;bottom:0;left:var(--x);border-left:1px solid currentColor}
+.plot i:after{content:"";position:absolute;top:var(--y);left:-1px;transform:translate(-50%,-50%);width:13px;height:13px;border:2px solid var(--card);border-radius:50%;background:currentColor;box-shadow:0 0 0 6px color-mix(in srgb, currentColor 20%,transparent)}
+#fx-cursor{height:100%;width:100%;position:absolute;inset:0;opacity:0;cursor:crosshair;touch-action:pan-y}
+.plot:focus-within{outline:2px solid var(--accent);outline-offset:6px}
+#ticks{display:flex;justify-content:space-between;font-size:13px;color:var(--muted)}
+#fx-explain{margin-top:6px;font-size:15px;min-height:3em}
+@media(max-width:980px){.chain{gap:10px}.stages button{padding:16px;gap:4px 10px;grid-template-columns:46px 1fr 15px}}
+@media(max-width:795px){.chain{grid-template-columns:minmax(0,1fr)}.stages button{padding:12px 16px}.scope{border-radius:26px}.scope .row{font-size:14px}.scope output{padding:4px 9px}}
+@media(max-width:460px){.stages small{font-size:12px}.stages button{grid-template-columns:42px 1fr 10px}.stages svg{width:42px;height:42px}.scope{padding-inline:15px}#fx-explain{font-size:14px}.meter{grid-template-columns:36px 10px minmax(0,1fr) 35px}.track{gap:1px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
@@ -288,7 +339,7 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="4"/><path d="M16 5Q16 3 13 3H7Q3 3 3 7V13Q3 16 5 16"/></symbol>
 </svg>
 <header>
-  <a class="brand" href="#top" aria-label="prorec, к началу"><svg xmlns="http://www.w3.org/2000/svg" width="464" height="108" viewBox="0 0 464 108" role="img" aria-labelledby="name">
+  <a class="brand" href="#top" aria-label="prorec, к началу"><svg id="prorec" xmlns="http://www.w3.org/2000/svg" width="464" height="108" viewBox="0 0 464 108" role="img" aria-labelledby="name">
   <title id="name">prorec</title>
   <defs><linearGradient id="plum" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#403066"/><stop offset="1" stop-color="#181222"/></linearGradient></defs>
   <rect width="108" height="108" rx="31" fill="url(#plum)"/>
@@ -306,7 +357,7 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
     <path d="M309 23C304 18 299 16 292 16A24 24 0 1 0 292 64C299 64 304 62 309 57"/>
   </g></g>
 </svg></a>
-  <nav aria-label="Разделы"><a href="#demo">Диктофон</a><a href="#colors">Цвета</a><a href="#type">Текст</a><a href="#assets">Ресурсы</a></nav>
+  <nav aria-label="Разделы"><a href="#demo">Диктофон</a><a href="#effects">Обработка</a><a href="#colors">Цвета</a><a href="#type">Текст</a><a href="#assets">Ресурсы</a></nav>
   <div class="toggle" role="group" aria-label="Тема оформления">
     <button data-tone="light" title="Светлая тема" aria-label="Светлая тема"><svg aria-hidden="true"><use href="#sun"/></svg></button>
     <button data-tone="dark" title="Тёмная тема" aria-label="Тёмная тема"><svg aria-hidden="true"><use href="#moon"/></svg></button>
@@ -325,14 +376,14 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
   </div>
   <div class="panel">
     <div class="phone" role="group" aria-label="Пример экрана записи" data-state="recording">
-      <div class="bar"><span class="glyph"><svg class="icon" aria-hidden="true"><use href="#bars"/></svg>prorec</span><span class="badge" aria-label="Количество меток"><svg class="icon" aria-hidden="true"><use href="#tag"/></svg><span id="marks">1</span></span></div>
+      <div class="bar"><span class="glyph" role="img" aria-label="prorec"><svg viewBox="0 0 464 108" aria-hidden="true"><use href="#prorec"/></svg></span><span class="badge" aria-label="Количество меток"><svg class="icon" aria-hidden="true"><use href="#tag"/></svg><span id="marks">1</span></span></div>
       <div class="top">
         <div class="status">Идёт запись</div>
         <div class="timer"><span id="clock">00:12</span><small id="frac">.48</small></div>
-        <span class="format">WAV 32F　·　48 кГц　·　Моно</span>
+        <button id="channels" class="format" aria-pressed="false" aria-label="Стерео в примере" title="Переключить моно и стерео">WAV 32F　·　48 кГц　·　<span id="layout">Моно</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9L12 15L18 9"/></svg></button>
       </div>
       <div class="monitor">
-        <div class="row"><span><svg class="icon" aria-hidden="true"><use href="#mic"/></svg>Микрофон телефона</span><b>PEAK · dBFS</b></div>
+        <div class="row"><span><svg class="icon" aria-hidden="true"><use href="#mic"/></svg>Встроенный</span><b>PEAK · dBFS</b></div>
         <svg id="wave" viewBox="0 0 320 96" role="img" aria-label="Пример волны входного сигнала"></svg>
         <div class="meter" id="input"><span>Вход</span><div class="track" aria-hidden="true"></div><output></output></div>
         <div class="meter" id="output"><span>Выход</span><div class="track" aria-hidden="true"></div><output></output></div>
@@ -347,6 +398,29 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
         <button id="record" class="big" aria-label="Завершить пример записи"><span class="stop"></span></button>
         <button id="hold" class="action"><svg aria-hidden="true"><use href="#pause"/></svg><span>Пауза</span></button>
       </div>
+    </div>
+  </div>
+</section>
+<section class="group" id="effects">
+  <div class="heading"><h2>Пресет «Голос»</h2><p>Выбери эффект и проведи по графику. Курсор показывает характеристику одного блока на установившемся сигнале. Параметры пресета остаются прежними.</p></div>
+  <div class="chain">
+    <div class="stages" role="group" aria-label="Цепочка обработки">
+      <button data-fx="filter" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21C7 21 5 5 13 5H22"/></svg><b>Фильтр верхних частот</b><small>80 Гц · 12 дБ/окт</small></button>
+      <button data-fx="compressor" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21L11 12L22 7"/><circle cx="11" cy="12" r="2" fill="currentColor"/></svg><b>Компрессор</b><small>−18 dBFS · 2:1 · 10 / 120 мс</small></button>
+      <button data-fx="limiter" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21L15 8H22M2 4H22"/></svg><b>Лимитер</b><small>−1 dBFS · пики отсчётов</small></button>
+    </div>
+    <div class="scope" data-block="compressor">
+      <div class="row"><label for="fx-cursor" id="fx-title">Вход → выход</label><output id="fx-readout" for="fx-cursor"></output></div>
+      <div class="plot">
+        <svg viewBox="0 0 600 200" preserveAspectRatio="none" aria-hidden="true">
+          <path class="grid" d="M0 0H600V200H0Z M100 0V200 M200 0V200 M300 0V200 M400 0V200 M500 0V200 M0 50H600 M0 100H600 M0 150H600"/>
+          <path class="ref"/><path id="transfer"/>
+        </svg>
+        <i aria-hidden="true"></i>
+        <input id="fx-cursor" aria-describedby="fx-explain" type="range" min="0" max="1000" step="1" value="643">
+      </div>
+      <div id="ticks" aria-hidden="true"></div>
+      <p id="fx-explain"></p>
     </div>
   </div>
 </section>
@@ -375,7 +449,7 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
 <div role="status" class="toast"></div>
 <script id="data" type="application/json">{
   "name": "prorec",
-  "version": "1.0",
+  "version": "1.2",
   "units": {
     "dimension": "dp",
     "typography": "sp",
@@ -571,13 +645,20 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
       "amberFromSegment": 32,
       "redFromSegment": 38,
       "segmentIndexBase": 0,
-      "unit": "dBFS"
+      "unit": "dBFS",
+      "monoHeight": 10,
+      "stereoHeight": 7,
+      "stereoLabels": [
+        "L",
+        "R"
+      ],
+      "linkedLimiter": true
     },
     "wave": {
       "heightExponentLive": 0.32,
       "heightExponentLibrary": 0.62,
       "warmAbove": 0.7,
-      "redAt": 0.998,
+      "redAt": 0.999,
       "columnSpacing": 3.5
     },
     "protection": {
@@ -594,6 +675,19 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
       "ceilingDbFS": -1,
       "holdMs": 5,
       "releaseMs": 100
+    },
+    "highPass": {
+      "cutoffHz": 80,
+      "q": 0.70710678,
+      "rateHz": 48000
+    },
+    "compressor": {
+      "thresholdDbFS": -18,
+      "ratio": 2,
+      "attackMs": 10,
+      "releaseMs": 120,
+      "kneeDb": 6,
+      "makeupDb": 2
     }
   },
   "states": {
@@ -636,7 +730,8 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
       "label": "Тишина",
       "indicator": "error",
       "inputAtOrBelow": 0.00056,
-      "afterMs": 3000
+      "afterMs": 3000,
+      "marker": "intervalStart"
     },
     "original": {
       "label": "Оригинал · gain выключен",
@@ -685,27 +780,50 @@ $$('[data-tone]').forEach(b=>b.onclick=()=>theme(b.dataset.tone));
 theme(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
 const notes={
   ready:['До старта','Волна здесь декоративная. Диктофон откроет микрофон при проверке входа или начале записи. В этой витрине кнопка меняет только вид экрана.'],
-  recording:['Две шкалы, один дубль','Вход показывает сигнал до обработки. Для примера на выходе к пику прибавлено ручное усиление, затем применён потолок лимитера −1 dBFS. Исходная волна остаётся прежней.'],
+  recording:['Пики до и после обработки','Под таймером можно переключать моно и стерео. Лимитер с потолком −1 dBFS ослабляет L и R одинаково. Исходная волна остаётся прежней.'],
   paused:['Время на паузе','Длительность и координаты меток зафиксированы. После продолжения в файле не появится дополнительная тишина.'],
   clipping:['Перегруз на входе','Снижение усиления в приложении меняет выход. Срезанные входные пики оно не восстановит. Уменьши уровень на приёмнике или отодвинь микрофон.'],
-  silence:['Тихий участок','Когда пик дольше трёх секунд не превышает примерно −65 dBFS, диктофон ставит метку. Системное отключение микрофона отслеживается отдельно.']
+  silence:['Тихий участок','Через три секунды ниже порога около −65 dBFS диктофон отмечает начало тихого участка. Системное отключение микрофона отслеживается отдельно.']
 };
-let mode='recording', marks=1;
-function meter(selector,db){
-  const root=$(selector), level=Math.min(40,Math.max(0,Math.ceil((db+60)*40/60)));
-  root.querySelector('.track').innerHTML=Array.from({length:40},(_,i)=>'<i style="background:'+(i>=level?sw.meterTrack:i>=38?sw.record:i>=32?sw.meterAmber:sw.meterGreen)+'"></i>').join('');
-  root.querySelector('output').textContent=db<-90?'−∞':db.toFixed(1).replace('-', '−');
-  root.querySelector('output').style.color=db>=-.1?sw.record:sw.meterText;
+let mode='recording', marks=1, stereo=false;
+function meter(selector,values){
+  const root=$(selector), {segments,minimum,maximum,amberFromSegment,redFromSegment}=tokens.controls.meter;
+  const label=root.querySelector('span').textContent;
+  root.classList.toggle('mono',!stereo);
+  root.replaceChildren(root.querySelector('span'));
+  values.forEach((db,idx)=>{
+    const channel=stereo?(idx?'правый':'левый'):'';
+    if(stereo){
+      const letter=document.createElement('b');
+      letter.className='channel';letter.setAttribute('aria-hidden','true');
+      letter.textContent=idx?'R':'L';root.append(letter);
+    }
+    const count=Math.max(0,Math.min(segments,Math.floor((db-minimum)*segments/(maximum-minimum))+1));
+    const track=document.createElement('div'), output=document.createElement('output');
+    track.className='track';track.setAttribute('aria-hidden','true');
+    track.innerHTML=Array.from({length:segments},(_,i)=>'<i style="background:'+(i>=count?sw.meterTrack:i>=redFromSegment?sw.record:i>=amberFromSegment?sw.meterAmber:sw.meterGreen)+'"></i>').join('');
+    output.textContent=db<-90?'−∞':db.toFixed(1).replace('-', '−');
+    output.style.color=db>=-.1?sw.record:sw.meterText;
+    output.setAttribute('aria-label',[label,channel,output.textContent+' dBFS'].filter(Boolean).join(', '));
+    root.append(track,output);
+  });
 }
 function gain(){
   const g=Number($('#slider').value), input={ready:-Infinity,recording:-7.5,clipping:0,paused:-Infinity,silence:-72}[mode];
+  const channels=stereo?[input, mode==='clipping'?-Infinity:input-8]:[input];
+  const ceiling=tokens.controls.limiter.ceilingDbFS;
+  const change=Math.min(g,ceiling-input);
   $('#gain').textContent=(g>0?'+':'')+String(g).replace('-', '−').replace('.',',')+' дБ';
   $('#slider').setAttribute('aria-valuetext',$('#gain').textContent);
-  meter('#input',input);meter('#output',Math.min(-1,input+g));
+  $('#slider').style.setProperty('--fill',100*(g+24)/48+'%');
+  $('#channels').setAttribute('aria-pressed',String(stereo));
+  $('#layout').textContent=stereo?'Стерео':'Моно';
+  meter('#input',channels);meter('#output',channels.map(value=>value+change));
   const warning=mode==='silence'||mode==='clipping';
   $('.feedback').classList.toggle('warn',warning);
-  $('.feedback').textContent=warning?tokens.states[mode].label:(mode==='paused'?'Пауза · метки доступны':input+g>-1?'Лимитер · потолок −1 dBFS':'Баланс　·　Автозащита включена');
+  $('.feedback').textContent=warning?tokens.states[mode].label:(mode==='paused'?'Пауза · метки доступны':input+g>ceiling?'Лимитер · потолок −1 dBFS':'Баланс　·　Автозащита включена');
 }
+$('#channels').onclick=()=>{stereo=!stereo;gain()};
 function wave(){
   const svg=$('#wave');
   let art='';
@@ -729,7 +847,7 @@ function wave(){
     levels.forEach((s,i)=>{
       const v=mode==='silence'?s/max*10**(-72/20):Math.min(1,s/max*(mode==='clipping'?1.85:10**(-7.5/20)));
       const height=Math.max(1,45*v**.32),x=(i+.5)*320/90;
-      art+='<path d="M'+x+' '+(48-height)+'v'+2*height+'" stroke="'+(v>=.998?sw.record:v>.7?sw.warm:sw.wave)+'" stroke-width="2.15" stroke-linecap="round"/>';
+      art+='<path d="M'+x+' '+(48-height)+'v'+2*height+'" stroke="'+(v>=tokens.controls.wave.redAt?sw.record:v>tokens.controls.wave.warmAbove?sw.warm:sw.wave)+'" stroke-width="2.15" stroke-linecap="round"/>';
     });
     for(let n=0;n<Math.min(marks,7);n++){
       const x=[106,312,281,235,191,63,18][n];
@@ -762,6 +880,57 @@ $('#marker').onclick=()=>{marks++;$('#marks').textContent=marks;wave();showNotic
 $('#slider').oninput=gain;
 $('#minus').onclick=()=>{$('#slider').stepDown();gain()};
 $('#plus').onclick=()=>{$('#slider').stepUp();gain()};
+// Steady-state response of each stage. The cursor never changes the preset.
+const fxCursor=$('#fx-cursor');
+const {highPass,compressor,limiter}=tokens.controls;
+const verbs={
+  filter:'ФВЧ Баттерворта второго порядка. На частоте среза 80 Гц уровень ниже на 3 дБ. Шкала частот логарифмическая, частота дискретизации 48 кГц.',
+  compressor:'Мягкое колено шириной 6 дБ, makeup +2 дБ. Атака 10 мс и восстановление 120 мс определяют, как быстро компрессор выходит на эту кривую.',
+  limiter:'Потолок −1 dBFS, удержание 5 мс, восстановление 100 мс. Лимитер отслеживает пики отсчётов. Для обоих каналов ослабление одинаковое.'
+};
+function response(block,input){
+  if(block==='filter'){
+    const k=Math.tan(Math.PI*input/highPass.rateHz)/Math.tan(Math.PI*highPass.cutoffHz/highPass.rateHz);
+    return 20*Math.log10(k*k/Math.hypot(1-k*k,k/highPass.q));
+  }
+  if(block==='limiter')return Math.min(input,limiter.ceilingDbFS);
+  const a=input-compressor.thresholdDbFS, h=compressor.kneeDb/2;
+  const excess=a<=-h?0:a>=h?a:(a+h)**2/(4*h);
+  return input+compressor.makeupDb+(1/compressor.ratio-1)*excess;
+}
+function number(v){
+  const rounded=Math.round(Math.abs(v)*10)/10;
+  return (rounded===0?'':v>0?'+':'−')+String(rounded).replace('.',',');
+}
+function stage(block){
+  const filter=block==='filter';
+  const low=filter?-36:-72, high=filter?6:12;
+  const map=x=>filter?20*1000**x:low+(high-low)*x;
+  const at=x=>Math.min(1,Math.max(0,(high-response(block,map(x)))/(high-low)));
+  const anchor=filter?Math.log(highPass.cutoffHz/20)/Math.log(1000):
+    ((block==='compressor'?compressor.thresholdDbFS:limiter.ceilingDbFS)-low)/(high-low);
+  $('.scope').dataset.block=block;
+  $$('[data-fx]').forEach(button=>button.setAttribute('aria-pressed',String(block===button.dataset.fx)));
+  $('#fx-title').textContent=filter?'Частота → уровень':'Вход → выход';
+  $('#fx-explain').textContent=verbs[block];
+  $('#ticks').innerHTML=(filter?['20 Гц','200','2 к','20 кГц']:['−72','−44','−16','+12']).map(s=>'<span>'+s+'</span>').join('');
+  $('.plot .ref').setAttribute('d',filter?'M0 '+(200*high/(high-low))+'H600':'M0 200L600 0');
+  $('#transfer').setAttribute('d',Array.from({length:301},(_,i)=>(i?'L':'M')+i*2+' '+(200*at(i/300)).toFixed(3)).join(''));
+  function move(x){
+    const from=map(x),to=response(block,from);
+    const hz=String(Math.round(from)).replace(/(\d)(?=(\d{3})+$)/g,'$1 ')+' Гц';
+    const result=(filter?hz:number(from))+' → '+number(to)+(filter?' дБ':' dBFS');
+    $('#fx-readout').textContent=result;
+    fxCursor.setAttribute('aria-valuetext',result);
+    $('.plot').style.setProperty('--x',100*x+'%');
+    $('.plot').style.setProperty('--y',100*at(x)+'%');
+  }
+  fxCursor.value=Math.round(anchor*1000);
+  fxCursor.oninput=()=>move(Number(fxCursor.value)/1000);
+  move(anchor);
+}
+$$('[data-fx]').forEach(button=>button.onclick=()=>stage(button.dataset.fx));
+stage('compressor');
 scene('recording');
 </script>
 </body></html>
