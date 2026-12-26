@@ -31,8 +31,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.*
-import java.io.File
 import java.util.*
 import kotlin.math.*
 
@@ -306,12 +304,11 @@ private fun TransportRow(
     }
 }
 
-private val saves=Mutex()
 @Composable fun Detail(initial: Take, startFrame: Long, back: () -> Unit) {
     val ctx=LocalContext.current
     val app=ctx.applicationContext
     val colors=MaterialTheme.colorScheme
-    var t by remember(initial.id){mutableStateOf(initial)}
+    val t = initial
     var modal by rememberSaveable(t.id){mutableStateOf("")}
     var index by rememberSaveable(t.id){mutableIntStateOf(-1)}
     var frame by rememberSaveable(t.id) { mutableLongStateOf(startFrame.coerceIn(0L, t.frames)) }
@@ -321,7 +318,7 @@ private val saves=Mutex()
     var player by remember{mutableStateOf<Preview?>(null)}
     var task by remember{mutableStateOf<Job?>(null)}
     var dragging by remember(t.id){mutableStateOf<Long?>(null)}
-    var offset by remember(t.id){mutableFloatStateOf(t.offset)}
+    var offset by remember(t.id, t.offset){mutableFloatStateOf(t.offset)}
     val scope=rememberCoroutineScope()
     val owner=LocalLifecycleOwner.current
     val busy by Session.busy.collectAsState()
@@ -339,14 +336,7 @@ private val saves=Mutex()
     }
     fun save(updated:Take){
         if(t.config!=updated.config||t.offset!=updated.offset||t.originalGain!=updated.originalGain)release()
-        t=updated
-        Session.tasks.launch(start=CoroutineStart.UNDISPATCHED){
-            saves.withLock {
-                withContext(Dispatchers.IO){
-                    runCatching { Store.update(app,updated) }.onFailure { Session.status.value="Ошибка сохранения правок" }
-                }
-            }
-        }
+        TakeEdits.save(app, updated)
     }
     fun seek(to: Long) {
         frame = to.coerceIn(0L, t.frames)
@@ -570,14 +560,7 @@ private val saves=Mutex()
             text={Text(if(t.media.isBlank())"Исходник, метки и настройки этого дубля будут удалены безвозвратно." else "Удалится запись из библиотеки prorec. Файлы в выбранной папке приложение не тронет.")},
             confirmButton={TextButton({
                 release()
-                val id=t.id
-                Session.tasks.launch { saves.withLock{
-                    val dir=File(app.filesDir,"takes/"+id)
-                    if(dir.canonicalFile.parentFile==File(app.filesDir,"takes").canonicalFile&&File(dir,"take.json").isFile){
-                        if(!dir.deleteRecursively())Session.status.value="Не удалось удалить запись полностью"
-                        Session.revision.value++
-                    }
-                }}
+                TakeEdits.remove(app, t)
                 close();back()
             }){Text("Удалить",color=colors.error)}},dismissButton={TextButton(close){Text("Отмена")}})
     }

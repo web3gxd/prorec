@@ -40,15 +40,20 @@ object Store {
     }
     @Synchronized private fun write(path:File,t:Take) {
         rows.remove(path)
+        check(!path.exists() || path.isFile) { "Не удалось открыть файл описания дубля" }
         val file=AtomicFile(path)
+        val bytes = t.json().toString().toByteArray()
         val out=file.startWrite()
         try {
-            out.write(t.json().toString().toByteArray())
+            out.write(bytes)
             file.finishWrite(out)
         }catch(e:Exception) {
             file.failWrite(out)
             throw e
         }
+        // AtomicFile can log a failed rename without throwing. Never drop a recovery journal
+        // until the committed file can be read back in full.
+        check(file.readFully().contentEquals(bytes)) { "Не удалось проверить сохранённые данные" }
     }
     fun checkpoint(ctx:Context,t:Take)=write(capture(ctx,t.id).journal,t)
     @Synchronized private fun parse(file:File)=runCatching {
@@ -72,15 +77,37 @@ object Store {
     }
     private fun local(ctx:Context,t:Take)=capture(ctx,t.id).audio(t)
     fun original(ctx:Context,t:Take):Uri = if(local(ctx,t).isFile) Uri.fromFile(local(ctx,t)) else t.media.toUri()
+    @Synchronized internal fun remove(ctx: Context, id: String) {
+        val library = root(ctx)
+        val dir = File(library, id)
+        check(dir.canonicalFile == File(library.canonicalFile, id) && dir.parentFile == library && File(dir, "take.json").isFile)
+        rows.remove(File(dir, "take.json"))
+        check(dir.deleteRecursively())
+    }
+
     fun update(ctx: Context, t: Take) {
-        write(meta(ctx, t.id), t)
+        commitEdit(ctx, t)
+        syncEdit(ctx, t)
+    }
+
+    @Synchronized internal fun commitEdit(ctx: Context, t: Take) {
+        val path = File(root(ctx), t.id + "/take.json")
+        check(path.isFile || File(path.parentFile, "take.json.bak").isFile)
+        write(path, t)
         Session.revision.update { it + 1 }
+    }
+
+    internal fun syncEdit(ctx: Context, t: Take) {
         if (t.sidecar.isNotBlank()) {
             try {
                 val saved = TakeFolder(ctx.contentResolver, t.config.folder).update(t)
-                if (saved != t) {
-                    write(meta(ctx, t.id), saved)
-                    Session.revision.update { it + 1 }
+                if (saved != t) synchronized(this) {
+                    // A provider can return a new URI after another edit or deletion.
+                    val path = File(root(ctx), t.id + "/take.json")
+                    if (parse(path) == t) {
+                        write(path, saved)
+                        Session.revision.update { it + 1 }
+                    }
                 }
             } catch (_: Exception) {
                 Session.status.value = "Правки сохранены в prorec. Не удалось обновить настройки в выбранной папке"

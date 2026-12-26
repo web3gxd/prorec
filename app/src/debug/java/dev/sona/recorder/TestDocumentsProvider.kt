@@ -10,6 +10,9 @@ import java.io.File
 import java.io.FileNotFoundException
 
 class TestDocumentsProvider : DocumentsProvider() {
+    companion object {
+        @Volatile var beforeWrite: ((File) -> Unit)? = null
+    }
     private val tree = Regex("sona-saf-[a-f0-9-]{36}")
     private val name = Regex("(SONA|prorec)_[0-9_]{10,30}\\.(wav|flac|(sona|prorec)(\\.previous)?\\.json)")
     override fun onCreate() = true
@@ -39,6 +42,7 @@ class TestDocumentsProvider : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val target = file(documentId)
         if (!target.isFile) throw FileNotFoundException()
+        if ('w' in mode) beforeWrite?.invoke(target)
         if (mode.contains('w') && target.name.endsWith(".prorec.json") &&
             File(target.parentFile, "fail-after-truncate").exists()) {
             target.writeBytes(byteArrayOf())

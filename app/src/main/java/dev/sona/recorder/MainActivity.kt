@@ -112,8 +112,15 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     var chosen by rememberSaveable{mutableStateOf("")}
     var startFrame by rememberSaveable { mutableLongStateOf(0L) }
     val history = rememberSaveableStateHolder()
-    var takes by remember { mutableStateOf(emptyList<Take>()) }
-    LaunchedEffect(revision){ takes=withContext(Dispatchers.IO){Store.list(context)} }
+    var stored by remember { mutableStateOf(emptyList<Take>()) }
+    val pendingEdits by TakeEdits.pending.collectAsState()
+    val takes = remember(stored, pendingEdits) {
+        if (pendingEdits.isEmpty()) stored else stored.map { TakeEdits.visible(it, pendingEdits) }
+    }
+    LaunchedEffect(revision) {
+        stored = withContext(Dispatchers.IO) { Store.list(context) }
+        TakeEdits.acknowledge(stored)
+    }
     LaunchedEffect(status,busy){if(!busy&&status.isNotEmpty()){delay(4100);Session.status.compareAndSet(status,"")}}
     LaunchedEffect(live!=null){if(live!=null){page="rec";chosen=""}}
     var pending by rememberSaveable{mutableStateOf("")}

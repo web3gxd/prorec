@@ -7,6 +7,9 @@ import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -50,6 +53,100 @@ class FolderIntegrityTest {
             assertTrue(AudioFiles.verify(file,"WAV32",48000,1,1234))
             assertTrue(flag.delete())
         }
+    }
+
+    @Test fun editsStayLocalAndResponsiveWhileFolderIsBusy() = sandbox { root, ctx, _ ->
+        val saved = write(root, ctx)
+        val first = saved.copy(title = "Интервью")
+        val latest = first.copy(marks = first.marks + Mark(450, "Второй вопрос", "good"))
+        val started = CountDownLatch(1)
+        val posted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val jobs = mutableListOf<Job>()
+        TestDocumentsProvider.beforeWrite = { target ->
+            if (target.name == saved.sideName && started.count > 0) {
+                started.countDown()
+                check(release.await(6, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try {
+                    jobs += TakeEdits.save(ctx, first)
+                    jobs += TakeEdits.save(ctx, latest)
+                } finally {
+                    posted.countDown()
+                }
+            }
+            assertTrue("The provider did not start", started.await(5, TimeUnit.SECONDS))
+            assertTrue("Provider blocked the main thread", posted.await(1, TimeUnit.SECONDS))
+            assertEquals("Stale row shown after reopening", latest, TakeEdits.visible(saved))
+            runBlocking {
+                withTimeout(2500) {
+                    while (Store.list(ctx).single() != latest) delay(15)
+                }
+            }
+            assertFalse("The provider is still waiting", jobs.first().isCompleted)
+        } finally {
+            release.countDown()
+            TestDocumentsProvider.beforeWrite = null
+            check(posted.await(5, TimeUnit.SECONDS))
+            runBlocking { withTimeout(15000) { jobs.joinAll() } }
+        }
+        val external = Take.parse(JSONObject(File(root, saved.sideName).readText()))
+        assertEquals(latest.marks, external.marks)
+        assertEquals(latest.title, external.title)
+        assertEquals(latest, Store.list(ctx).single())
+        TakeEdits.acknowledge(listOf(latest))
+        assertEquals(saved, TakeEdits.visible(saved))
+    }
+
+    @Test fun delayedFolderResultCannotResurrectAnUnlinkedRecording() = sandbox { root, ctx, _ ->
+        val saved = write(root, ctx)
+        val latest = saved.copy(title = "Заключение", sidecar = saved.sidecar + "?old")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        TestDocumentsProvider.beforeWrite = { target ->
+            if (target.name == saved.sideName) {
+                started.countDown()
+                check(release.await(6, TimeUnit.SECONDS))
+            }
+        }
+        val save = TakeEdits.save(ctx, latest)
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            runBlocking { withTimeout(2500) { TakeEdits.remove(ctx, latest).join() } }
+            assertTrue(Store.list(ctx).isEmpty())
+        } finally {
+            release.countDown()
+            TestDocumentsProvider.beforeWrite = null
+            runBlocking { withTimeout(15000) { save.join() } }
+        }
+        assertTrue(Store.list(ctx).isEmpty())
+        assertTrue(File(root, saved.basename + ".wav").isFile)
+        assertTrue(File(root, saved.sideName).isFile)
+        assertTrue(runCatching { Store.update(ctx, latest) }.isFailure)
+        assertFalse(File(ctx.filesDir, "takes/" + saved.id).exists())
+        assertFalse(TakeEdits.pending.value.containsKey(saved.id))
+    }
+
+    @Test fun failedMetadataCommitRetainsRecoveryJournalAndAudio() = sandbox { _, ctx, _ ->
+        val take = Store.newTake(Config()).copy(frames = 32000)
+        Store.checkpoint(ctx, take)
+        Store.openCapture(ctx, take).use { it.write(ByteArray(32000 * 4)) }
+        val dir = checkNotNull(Store.raw(ctx, take.id).parentFile)
+        val conflict = File(dir, "take.json")
+        check(conflict.mkdir())
+        val blocker = File(conflict, "other").apply { writeText("keep") }
+        assertTrue("Uncommitted take was reported as saved", runCatching { Store.finish(ctx, take) }.isFailure)
+        assertEquals("keep", blocker.readText())
+        assertTrue(File(dir, "pending.json").isFile)
+        assertTrue(File(dir, take.basename + ".wav").isFile)
+        assertTrue(blocker.delete())
+        assertTrue(conflict.delete())
+        Store.recover(ctx)
+        assertEquals(take.frames, Store.list(ctx).single().frames)
+        assertFalse(File(dir, "pending.json").exists())
     }
 
     @Test fun directAndPipedSourcesHaveTheSameFramesAndNoCacheLeak() = sandbox { root, ctx, _ ->
