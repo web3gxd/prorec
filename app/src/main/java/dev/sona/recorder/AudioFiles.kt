@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.CancellationException
+import java.util.function.LongConsumer
 import kotlin.math.round
 
 object AudioFiles {
@@ -44,6 +46,7 @@ object AudioFiles {
     /** Pull one block at a time. A short source cannot silently truncate the destination. */
     internal fun encodePcm(
         source: File, dest: File, format: String, rate: Int, channels: Int, frames: Long,
+        verifyProgress: LongConsumer? = null,
         read: (FloatArray, Int) -> Int
     ) {
         require(rate in 8000..384000 && channels in 1..2)
@@ -114,7 +117,7 @@ object AudioFiles {
             }
             check(remaining == 0L && source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
             if (format == "FLAC") finishFlac(temp, frames)
-            check(verify(temp, format, rate, channels, frames)) { "Кодер не сохранил запись полностью" }
+            check(verify(temp, format, rate, channels, frames, verifyProgress)) { "Кодер не сохранил запись полностью" }
         }
     }
 
@@ -146,11 +149,14 @@ object AudioFiles {
         return left == 0L && input.read() == -1
     }
 
-    fun verify(file: File, format: String, rate: Int, channels: Int, frames: Long): Boolean =
+    fun verify(file: File, format: String, rate: Int, channels: Int, frames: Long,
+               progress: LongConsumer? = null): Boolean =
         try {
             val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }
             frames > 0 && header.matches(format, rate, channels, frames) &&
-                if (format == "FLAC") streamFlac(file, null) else file.length() == header.fileBytes
+                if (format == "FLAC") streamFlac(file, null, progress) else file.length() == header.fileBytes
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) { false }
 
     fun openPcm(file: File, format: String, rate: Int, channels: Int, frames: Long): PcmReader =
@@ -440,12 +446,12 @@ object AudioFiles {
     }
 
     // A null output still decodes every PCM frame. Checking stream metadata alone can hide a lost block.
-    private fun streamFlac(input: File, output: File?): Boolean = try {
+    private fun streamFlac(input: File, output: File?, progress: LongConsumer? = null): Boolean = try {
         System.loadLibrary("sona_flac")
-        decodeFlac(input.absolutePath, output?.absolutePath)
+        decodeFlac(input.absolutePath, output?.absolutePath, progress)
     } catch (_: UnsatisfiedLinkError) { false }
 
-    private external fun decodeFlac(input: String, output: String?): Boolean
+    private external fun decodeFlac(input: String, output: String?, progress: LongConsumer?): Boolean
     private external fun openFlac(input: String, rate: Int, channels: Int, frames: Long): Long
     private external fun seekFlac(handle: Long, frame: Long): Boolean
     private external fun readFlac(handle: Long, out: FloatArray, samples: Int): Boolean

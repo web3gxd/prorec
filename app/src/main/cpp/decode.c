@@ -74,8 +74,17 @@ Java_dev_sona_recorder_AudioFiles_closeFlac(JNIEnv *env, jobject self, jlong han
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_sona_recorder_AudioFiles_decodeFlac(JNIEnv *env, jobject self, jstring input, jstring output) {
+Java_dev_sona_recorder_AudioFiles_decodeFlac(JNIEnv *env, jobject self, jstring input, jstring output,
+                                             jobject progress) {
     (void)self;
+    jmethodID report = NULL;
+    if (progress) {
+        jclass consumer = (*env)->GetObjectClass(env, progress);
+        if (!consumer) return JNI_FALSE;
+        report = (*env)->GetMethodID(env, consumer, "accept", "(J)V");
+        (*env)->DeleteLocalRef(env, consumer);
+        if (!report) return JNI_FALSE;
+    }
     drflac *flac = open_stream(env, input);
     if (!flac) return JNI_FALSE;
 
@@ -101,6 +110,11 @@ Java_dev_sona_recorder_AudioFiles_decodeFlac(JNIEnv *env, jobject self, jstring 
         if (n == 0) break;
         total += n;
         if (total > flac->totalPCMFrameCount) break;
+        if (progress && (total % 65536 == 0 || total == flac->totalPCMFrameCount)) {
+            (*env)->CallVoidMethod(env, progress, report, (jlong)total);
+            // Return to the caller with its cancellation exception after closing native resources.
+            if ((*env)->ExceptionCheck(env)) break;
+        }
         if (raw && fwrite(block, frameSize, n, raw) != n) {
             total = 0;
             break;

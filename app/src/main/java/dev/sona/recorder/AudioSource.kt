@@ -9,6 +9,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 
 /**
  * Keep the descriptor open while the reader owns a path to it. A provider may expose a pipe
@@ -59,4 +60,22 @@ internal fun InputStream.copyAudio(out: OutputStream, progress: (Long) -> Unit):
         total += count
         progress(total)
     }
+}
+
+/** Re-read the destination before exposing a download or removing a local master. */
+internal fun digest(input: InputStream, size: Long, out: OutputStream? = null, progress: (Long) -> Unit = {}): ByteArray {
+    val hash = MessageDigest.getInstance("SHA-256")
+    val block = ByteArray(256 * 1024)
+    var count = 0L
+    while (true) {
+        val n = input.read(block)
+        if (n < 0) break
+        count += n
+        check(n > 0 && count <= size)
+        hash.update(block, 0, n)
+        out?.write(block, 0, n)
+        progress(count)
+    }
+    check(count == size)
+    return hash.digest()
 }

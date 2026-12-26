@@ -140,7 +140,8 @@ object Store {
     private fun render(t: Take, source: File, file: File, format: String, progress: ExportProgress) {
         val c = t.config
         TakeStream(source, t, mix = true).use { stream ->
-            AudioFiles.encodePcm(source, file, format, c.rate, c.channels, t.frames) { buffer, count ->
+            AudioFiles.encodePcm(source, file, format, c.rate, c.channels, t.frames,
+                verifyProgress = { progress("Проверяю файл", it, t.frames) }) { buffer, count ->
                 progress("Обрабатываю звук", stream.position, t.frames)
                 val n = stream.read(buffer, count)
                 if (stream.position == t.frames) progress("Проверяю файл", 0, 0)
@@ -152,7 +153,9 @@ object Store {
     private fun verifyOriginal(file: File, t: Take, progress: ExportProgress) {
         val c = t.config
         progress("Проверяю исходник", 0, 0)
-        check(AudioFiles.verify(file, c.format, c.rate, c.channels, t.frames)) {
+        check(AudioFiles.verify(file, c.format, c.rate, c.channels, t.frames) {
+            progress("Проверяю исходник", it, t.frames)
+        }) {
             "Формат или длина файла не совпадают с записью"
         }
     }
@@ -223,11 +226,19 @@ object Store {
         }
     }
 
-    fun download(ctx: Context, file: File, progress: ExportProgress = { _, _, _ -> }) {
+    fun downloadOriginal(ctx: Context, t: Take, progress: ExportProgress = { _, _, _ -> }) {
+        val name = exportBasename(t.title, t.basename) + "." + t.ext
+        withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
+            verifyOriginal(source, t, progress)
+            download(ctx, source, name, progress)
+        }
+    }
+
+    fun download(ctx: Context, file: File, name: String = file.name, progress: ExportProgress = { _, _, _ -> }) {
         val cr = ctx.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, when (file.extension) {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, when (name.substringAfterLast('.')) {
                 "zip" -> "application/zip"
                 "flac" -> "audio/flac"
                 else -> "audio/x-wav"
@@ -238,15 +249,16 @@ object Store {
         val uri = checkNotNull(cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
         try {
             val size = file.length()
-            val bytes = checkNotNull(cr.openOutputStream(uri)).use { out ->
+            check(size > 0)
+            val sent = checkNotNull(cr.openOutputStream(uri)).use { out ->
                 file.inputStream().use { input ->
-                    input.copyAudio(out) { progress("Сохраняю в загрузки", it, size) }
+                    digest(input, size, out) { progress("Сохраняю в загрузки", it, size) }
                 }
             }
-            check(size > 0 && size == bytes)
-            checkNotNull(cr.openFileDescriptor(uri, "r")).use { descriptor ->
-                check(descriptor.statSize == size) { "Файл в загрузках сохранён не полностью" }
+            val stored = checkNotNull(cr.openInputStream(uri)).use { input ->
+                digest(input, size) { progress("Проверяю копию", it, size) }
             }
+            check(sent.contentEquals(stored)) { "Копия не совпадает с исходником" }
             progress("Публикую файл", size, size)
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)

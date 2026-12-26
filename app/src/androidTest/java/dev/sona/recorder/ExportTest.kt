@@ -14,6 +14,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExportTest {
+    @Test fun cancellationDuringFinalFlacVerificationLeavesSourceIntact() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = Files.createTempDirectory(base.cacheDir.toPath(), "flac-cancel-").toFile()
+        val ctx = object : ContextWrapper(base) {
+            override fun getFilesDir() = File(root, "files")
+            override fun getCacheDir() = File(root, "cache")
+        }
+        try {
+            val take = Store.newTake(Config(format = "FLAC")).copy(frames = 300001)
+            val raw = Store.raw(ctx, take.id).apply { writeBytes(ByteArray(take.frames.toInt() * 4)) }
+            val file = File(raw.parentFile, take.basename + ".flac")
+            AudioFiles.encode(raw, file, "FLAC", 48000, 1)
+            val original = file.readBytes()
+            for (mix in listOf(false, true)) {
+                val stage = if (mix) "Проверяю файл" else "Проверяю исходник"
+                val error = runCatching {
+                    Store.export(ctx, take, processed = mix, resolve = !mix) { phase, done, total ->
+                        if (stage == phase && done in 1 until total) throw java.util.concurrent.CancellationException()
+                    }
+                }.exceptionOrNull()
+                assertTrue("$stage was not cancellable ($error)", error is java.util.concurrent.CancellationException)
+                assertArrayEquals(original, file.readBytes())
+                assertTrue(File(ctx.cacheDir, "share").list().isNullOrEmpty())
+            }
+        } finally {
+            assertTrue(root.deleteRecursively())
+        }
+    }
+
     @Test fun wavSourceToFlac() = checkExport("WAV32", "FLAC")
     @Test fun flacSourceToWav() = checkExport("FLAC", "WAV32")
 

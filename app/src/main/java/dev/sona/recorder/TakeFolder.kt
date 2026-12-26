@@ -8,9 +8,6 @@ import androidx.core.net.toUri
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
-import java.security.MessageDigest
 
 /** SAF providers can rename a document, return a pipe, or finish a short write without throwing. */
 internal class TakeFolder(private val cr: ContentResolver, path: String) {
@@ -106,22 +103,6 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         write(side, t)
         runCatching { Docs.deleteDocument(cr, backup) }
         return updated
-    }
-
-    private fun digest(input: InputStream, size: Long, out: OutputStream? = null): ByteArray {
-        val hash = MessageDigest.getInstance("SHA-256")
-        val block = ByteArray(256 * 1024)
-        var count = 0L
-        while (true) {
-            val n = input.read(block)
-            if (n < 0) break
-            count += n
-            check(n > 0 && count <= size)
-            hash.update(block, 0, n)
-            out?.write(block, 0, n)
-        }
-        check(count == size)
-        return hash.digest()
     }
 
     fun save(t: Take, file: File): Take {
