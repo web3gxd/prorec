@@ -488,14 +488,9 @@ fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier) {
         val dx=size.width/n
         val start=if(live)points.size-n else 0
         val full=if(live)1f else (points.maxOrNull()?:1f).coerceAtLeast(.001f)
+        val overview = if (live) null else PeakColumns(points, end, rate, n)
         repeat(n){i->
-            val v=if(live) points.getOrNull(start+i)?:0f else {
-                val first=i*points.size/n
-                val last=((i+1)*points.size/n).coerceAtLeast(first+1)
-                var mx=0f
-                for(idx in first until last)mx=max(mx,points.getOrNull(idx)?:0f)
-                mx
-            }
+            val v = overview?.peak(i) ?: points.getOrNull(start + i) ?: 0f
             val h=max(1.dp.toPx(),mid*.94f*(v/full).coerceIn(0f,1f).pow(if(live).32f else .62f))
             val x=(i+.5f)*dx
             val color=when{v>=.998f->Coral;v>.7f->Color(0xffffd39c);v==0f->Color(0xff6c627c);position!=null&&i<n*position->Mint;else->Lilac}

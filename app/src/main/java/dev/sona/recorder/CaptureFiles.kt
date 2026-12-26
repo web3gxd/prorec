@@ -4,6 +4,8 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -35,6 +37,26 @@ internal class CaptureFiles(private val dir: File) {
             AudioFiles.verify(file, t.config.format, t.config.rate, t.config.channels, t.frames)
     }
 
+    private fun recoverPeaks(source: File, offset: Int, take: Take, count: Long): List<Float> {
+        val channels = take.config.channels
+        val signal = CaptureSignal(take.config.rate, channels)
+        if (!signal.seedOverview(take.frames, take.peaks, count)) return take.peaks
+        if (signal.frames < count) RandomAccessFile(source, "r").use { file ->
+            file.seek(offset + signal.frames * channels * 4)
+            val bytes = ByteArray(64 * 1024)
+            val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            val samples = FloatArray(floats.capacity())
+            while (signal.frames < count) {
+                val n = minOf((count - signal.frames) * channels, samples.size.toLong()).toInt()
+                file.readFully(bytes, 0, n * 4)
+                floats.position(0)
+                floats.get(samples, 0, n)
+                signal.input(samples, n)
+            }
+        }
+        return signal.overview()
+    }
+
     /** A crash can land after the encoder's atomic move but before take.json was committed. */
     fun finish(t: Take, checkpoint: (Take) -> Unit): Take? {
         val c = t.config
@@ -56,8 +78,9 @@ internal class CaptureFiles(private val dir: File) {
             return null
         }
         val length = offset + count * frameSize
-        val take = if (count >= t.frames) t.copy(frames = count) else t.copy(
-            frames = count, marks = t.marks.filter { it.frame <= count },
+        val peaks = if (count == t.frames) t.peaks else recoverPeaks(source, offset, t, count)
+        val take = if (count >= t.frames) t.copy(frames = count, peaks = peaks) else t.copy(
+            frames = count, peaks = peaks, marks = t.marks.filter { it.frame <= count },
             gains = t.gains.filter { it.frame <= count }, autos = t.autos.filter { it.frame <= count }
         )
         checkpoint(take)

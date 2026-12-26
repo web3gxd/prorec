@@ -1,5 +1,22 @@
 package dev.sona.recorder
 
+/** Project actual time intervals. The last overview bin may contain just one sample. */
+internal class PeakColumns(private val points: List<Float>, frames: Long, rate: Int, private val columns: Int) {
+    private val width = overviewSpan(rate, frames)
+    private val regular = (frames + width - 1L) / width == points.size.toLong()
+    private val duration = if (regular) frames else points.size.toLong()
+    private val divisor = columns * if (regular) width else 1L
+
+    fun peak(column: Int): Float {
+        if (points.isEmpty()) return 0f
+        val first = (column * duration / divisor).toInt()
+        val last = (((column + 1) * duration - 1) / divisor).toInt()
+        var max = 0f
+        for (i in first..last) max = maxOf(max, points[i])
+        return max
+    }
+}
+
 /** Rolling sample-peak hold. A peak remains visible for a full window from its own arrival. */
 internal class PeakHold(private val windowMs: Long = 800) {
     private data class Point(val ms: Long, val value: Float)

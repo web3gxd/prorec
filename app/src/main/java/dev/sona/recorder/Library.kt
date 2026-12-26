@@ -126,7 +126,7 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
             Text(clock(take.millis), color = colors.primary, fontWeight = FontWeight.Bold)
         }
         Wave(take.peaks, Modifier.fillMaxWidth().height(62.dp).background(Ink, RoundedCornerShape(16.dp))
-            .padding(8.dp), marks = take.marks, end = take.frames,
+            .padding(8.dp), marks = take.marks, end = take.frames, rate = take.config.rate,
             position = hit.marker?.let { hit.startFrame.toFloat() / take.frames.coerceAtLeast(1L) })
         val marker = hit.marker
         if (marker != null) {
@@ -423,7 +423,7 @@ private val saves=Mutex()
                     val progress = cursor.toFloat() / t.frames.coerceAtLeast(1L)
                     Wave(t.peaks, Modifier.fillMaxWidth().padding(vertical = 10.dp).height(102.dp).pointerInput(t.frames) {
                         detectTapGestures { seek((t.frames * (it.x.toDouble() / size.width)).roundToLong()) }
-                    }, marks = t.marks, end = t.frames, position = progress)
+                    }, marks = t.marks, end = t.frames, rate = rate, position = progress)
                     Slider(
                         rememberControlledSlider(progress),
                         { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },

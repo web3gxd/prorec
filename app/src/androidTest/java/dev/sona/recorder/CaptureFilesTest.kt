@@ -28,6 +28,30 @@ class CaptureFilesTest {
 
     private val source = ByteArray(4096 * 8) { byteArrayOf(0, 0, 0, 62, 0, 0, 0, -66)[it % 8] }
 
+    @Test fun recoveredWaveformFollowsOnlyTheCompleteFramesOnDisk() = sandbox { ctx ->
+        for (format in listOf("WAV32", "WAV24")) for (remembered in listOf(0, 5139, 17001)) {
+            val take = Store.newTake(Config(channels = 2, format = format))
+            val frames = 14303
+            val samples = FloatArray(18000 * 2)
+            samples[191] = .25f
+            samples[4820 * 2 + 1] = -.375f
+            samples[4800 * 2 + 1120] = .875f
+            samples[(frames - 1) * 2 + 1] = -.75f
+            samples[frames * 2] = 1f
+            val checkpoint = CaptureSignal(take.config.rate, 2).apply { input(samples, remembered * 2) }
+            Store.checkpoint(ctx, take.copy(frames = remembered.toLong(), peaks = checkpoint.overview()))
+            Store.openCapture(ctx, take).use {
+                val bytes = java.nio.ByteBuffer.allocate(samples.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                bytes.asFloatBuffer().put(samples)
+                it.write(bytes.array(), 0, frames * 8 + 4)
+            }
+            Store.recover(ctx)
+            val restored = Store.list(ctx).single { it.id == take.id }
+            assertEquals(frames.toLong(), restored.frames)
+            assertEquals(listOf(.25f, .875f, .75f), restored.peaks)
+        }
+    }
+
     @Test fun directWaveSurvivesTruncationAndReusesInode() = sandbox { ctx ->
         val take = Store.newTake(Config(channels = 2))
         Store.checkpoint(ctx, take)

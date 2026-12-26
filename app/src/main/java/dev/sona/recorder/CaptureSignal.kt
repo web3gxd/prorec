@@ -4,6 +4,14 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
+/** Capture starts at 100 ms per peak. Adjacent pairs fold whenever 2048 bins fill. */
+internal fun overviewSpan(rate: Int, frames: Long): Long {
+    var width = rate / 10L
+    require(width > 0 && frames >= 0)
+    while (frames / width >= 2048L) width *= 2L
+    return width
+}
+
 /** Audio time advances only when complete interleaved frames have been written. */
 internal class CaptureSignal(private val rate: Int, private val channels: Int) {
     init { require(rate >= 25 && channels in 1..2) }
@@ -18,8 +26,24 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
     private var columns = 0L
     private var columnEnd = 0L
     private val overview = ArrayList<Float>(2048)
-    private var span = rate / 10L
+    private var span = overviewSpan(rate, 0L)
     private var bin = 0f
+
+    /** Reuse whole checkpoint bins and reread the last partial bin from the actual PCM. */
+    fun seedOverview(saved: Long, peaks: List<Float>, available: Long): Boolean {
+        check(frames == 0L && overview.isEmpty())
+        if (peaks.isEmpty()) return true
+        val width = overviewSpan(rate, saved)
+        if (peaks.size.toLong() != (saved + width - 1) / width) return false
+        if (available < saved && overviewSpan(rate, available) != width) return true
+        span = width
+        val full = (minOf(available, saved) / span).toInt()
+        overview.addAll(peaks.subList(0, full))
+        frames = full * span
+        columns = frames * 25L / rate
+        columnEnd = frames
+        return true
+    }
 
     fun input(samples: FloatArray, count: Int): Float {
         require(count in 0..samples.size && count % channels == 0)
