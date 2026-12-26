@@ -178,4 +178,64 @@ class TakeStreamTest {
         assertTrue(failure is java.util.concurrent.CancellationException)
         assertEquals(2, attempts)
     }
+
+    @Test fun aSecondJumpInterruptsDspWarmupWithinOneBuffer() {
+        val rate = 48000
+        val (file, _) = wave(rate, 1, rate * 20)
+        val t = Take("1234567890", "Mix", Config(rate = rate), rate * 20L)
+        val preview = Preview(t.frames - 1)
+        TakeStream(file, t, true).use { input ->
+            var changedAt = -1L
+            var flushes = 0
+            val sink = object : PreviewSink {
+                override fun flush() {
+                    if (++flushes == 2) {
+                        assertTrue(changedAt > 0L)
+                        assertTrue("Read ${input.position - changedAt} obsolete frames", input.position - changedAt <= 8192L)
+                    }
+                }
+                override fun head() = 0
+                override fun play() = fail("no output")
+                override fun endOfInput(sent: Long) = fail("no frames submitted")
+                override fun write(data: FloatArray, offset: Int, count: Int): Int = error("stale audio")
+            }
+            preview.stream(input, 1, sink, {
+                if (input.position > rate * 5L && changedAt < 0L) {
+                    changedAt = input.position
+                    preview.seek(t.frames)
+                }
+            }) { _, _ -> fail("no stale progress") }
+            assertEquals(2, flushes)
+            assertEquals(t.frames, input.position)
+        }
+    }
+
+    @Test fun jumpWhileDrainingTheLastFramesStillTakesEffect() {
+        val (file, pcm) = wave(48000, 1, 2000)
+        val t = Take("1234567890", "Mix", Config(), 2000)
+        val preview = Preview(1990)
+        val written = mutableListOf<Int>()
+        var ended = false
+        var head = 0
+        val sink = object : PreviewSink {
+            override fun flush() { ended = false; head = 0 }
+            override fun head(): Int {
+                if (ended && written.size == 1) preview.seek(100)
+                return head
+            }
+            override fun play() = Unit
+            override fun endOfInput(sent: Long) { ended = true }
+            override fun write(data: FloatArray, offset: Int, count: Int): Int {
+                val start = if (written.isEmpty()) 1990 else 100
+                assertArrayEquals(pcm.copyOfRange(start, 2000), data.copyOfRange(offset, offset + count), 0f)
+                written.add(count)
+                head += count
+                return count
+            }
+        }
+        TakeStream(file, t, false).use { input ->
+            preview.stream(input, 1, sink, {}) { _, _ -> }
+        }
+        assertEquals(listOf(10, 1900), written)
+    }
 }

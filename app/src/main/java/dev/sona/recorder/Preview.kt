@@ -38,7 +38,7 @@ internal class Preview(start: Long) {
             if (current !== target) {
                 sink.flush()
                 current = target
-                input.seek(target.frame, checkRunning)
+                if (!input.seek(target.frame, { target === request }, checkRunning)) continue
                 size = 0
                 offset = 0
                 sent = 0
@@ -78,6 +78,7 @@ internal class Preview(start: Long) {
                 lastHead = head
                 lastMove = now
             }
+            if (target !== request) continue
             if (size == 0 && heard >= sent) return
             check(now - lastMove < 5_000_000_000L) { "Аудиовыход не отвечает" }
             if (sent > 0 && (lastUpdate == 0L || now - lastUpdate >= 40_000_000L)) {

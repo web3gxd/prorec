@@ -21,9 +21,10 @@ internal class TakeStream(source: File, private val take: Take, mix: Boolean) : 
     var position = 0L
         private set
 
-    fun seek(frame: Long, checkRunning: () -> Unit = {}) {
+    /** A superseded jump leaves a coherent stream at its last fully processed frame. */
+    fun seek(frame: Long, current: () -> Boolean = { true }, checkRunning: () -> Unit = {}): Boolean {
         require(frame in 0..take.frames)
-        if (frame == position) return
+        if (frame == position) return true
         val warmup = if (processed && frame != take.frames) config.rate * 15L else 0L
         val start = (frame - warmup).coerceAtLeast(0)
         if (position !in start..frame) {
@@ -33,13 +34,15 @@ internal class TakeStream(source: File, private val take: Take, mix: Boolean) : 
             next = 0
             db = if (take.originalGain) config.gain else 0f
         }
-        if (position == frame) return
+        if (position == frame) return true
         val buffer = FloatArray(scratch.size)
         while (position < frame) {
             checkRunning()
+            if (!current()) return false
             val n = minOf(frame - position, (buffer.size / channels).toLong()).toInt() * channels
             check(read(buffer, n) == n) { "Не удалось найти позицию в записи" }
         }
+        return true
     }
 
     /** The count is in interleaved samples. Split only where gain automation changes. */
