@@ -97,8 +97,9 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
         audio.registerAudioDeviceCallback(callback, null)
         onDispose { audio.unregisterAudioDeviceCallback(callback) }
     }
-    val selected = devices.firstOrNull { it.id == c.deviceId && (c.deviceName.isBlank() || inputLabel(it) == c.deviceName) }
-        ?: devices.singleOrNull { inputLabel(it) == c.deviceName }
+    val selection = remember(c.deviceId, c.deviceName) { InputSelection(c.deviceId, c.deviceName) }
+    val selected = remember(selection, devices) { selection.select(devices.map { it.asPort() }) }
+    val groups = remember(devices) { devices.groupBy { inputLabel(it) } }
     Label("Устройство")
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Choice("Автоматически", "Вход выбирает Android", c.deviceId == 0) {
@@ -106,18 +107,23 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
         }
         devices.forEach { device ->
             val name = inputLabel(device)
-            val detail = when (device.type) {
+            val peers = groups[name].orEmpty()
+            val title = if (peers.size > 1) "$name · вход ${peers.indexOf(device) + 1}" else name
+            val profile = remember(device) { inputCapabilities(device.channelCounts, device.sampleRates) }
+            val detail = if (profile.isNotBlank()) "Android · $profile" else when (device.type) {
                 AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Микрофон телефона"
                 AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "Внешний цифровой вход"
                 else -> "Внешний микрофон"
             }
-            Choice(name, detail, selected?.id == device.id) {
+            Choice(title, detail, selected == device.id) {
                 change(c.copy(deviceId = device.id, deviceName = name))
             }
         }
     }
     if (c.deviceId != 0 && selected == null) {
-        Text("Выбранный вход отключён. Пока используется встроенный микрофон.", color = MaterialTheme.colorScheme.error)
+        Text(if (selection.ambiguous) "Есть похожие входы. Выбери нужный ещё раз."
+            else "Выбранный вход отключён. При записи попробуем встроенный микрофон.",
+            color = MaterialTheme.colorScheme.error)
     }
     Label("Режим Android")
     val raw = remember { audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED).toBoolean() }
@@ -128,7 +134,7 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
             Choice(option.first, note, c.source == id) { change(c.copy(source = id)) }
         }
     }
-    Caption("Фактический формат входа виден в проверке микрофона и сведениях о дубле. Gain в prorec цифровой. Если клиппинг уже на входе, снизь чувствительность на приёмнике или отодвинь микрофон.")
+    Caption("В списке указаны режимы, которые сообщает Android. Фактический формат виден в проверке входа и сведениях о дубле. Gain в prorec цифровой. Если клиппинг уже на входе, снизь чувствительность на приёмнике или отодвинь микрофон.")
 }
 
 @Composable

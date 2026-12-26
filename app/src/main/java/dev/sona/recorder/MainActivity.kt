@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -109,6 +110,8 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     )) { mutableStateOf("") }
     var markAt by rememberSaveable { mutableLongStateOf(0L) }
     var chosen by rememberSaveable{mutableStateOf("")}
+    var startFrame by rememberSaveable { mutableLongStateOf(0L) }
+    val history = rememberSaveableStateHolder()
     var takes by remember { mutableStateOf(emptyList<Take>()) }
     LaunchedEffect(revision){ takes=withContext(Dispatchers.IO){Store.list(context)} }
     LaunchedEffect(status,busy){if(!busy&&status.isNotEmpty()){delay(4100);Session.status.compareAndSet(status,"")}}
@@ -146,15 +149,17 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     val selected=takes.find{it.id==chosen}
     BackHandler(enabled=page!="rec"&&modal.isEmpty()) {if(chosen.isNotEmpty())chosen="" else page="rec"}
     Box(Modifier.fillMaxSize().safeDrawingPadding()){
-        if(page=="library"&&selected!=null) Detail(selected,{chosen=""})
-        else if(page=="library") Library(takes,{page="rec"},{chosen=it.id})
+        if(page=="library"&&selected!=null) Detail(selected, startFrame) { chosen="" }
+        else if(page=="library") history.SaveableStateProvider("library") {
+            Library(takes, {page="rec"}) { startFrame=it.startFrame; chosen=it.take.id }
+        }
         else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,
             nameMarker={ frame -> markAt=frame; modal="mark" }, action={ target->
             if(starting)return@Recorder
             when(target){
                 "start","test"->begin(target)
                 "library"->page="library"
-                "recent"->{chosen=takes.firstOrNull()?.id?:"";page="library"}
+                "recent"->{startFrame=0L;chosen=takes.firstOrNull()?.id?:"";page="library"}
                 else->modal=target
             }
         })

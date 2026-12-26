@@ -37,6 +37,8 @@ fun inputLabel(d: AudioDeviceInfo): String {
     return if (name.isBlank() || name == Build.MODEL) type else "$type · $name"
 }
 
+internal fun AudioDeviceInfo.asPort() = InputPort(id, type, inputLabel(this), address)
+
 private fun sourceName(id: Int) = when (id) {
     AudioSource.UNPROCESSED -> "UNPROCESSED"
     AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
@@ -61,15 +63,8 @@ private fun AudioFormat.describe(): String {
 internal class Mic(private val context: Context, private val config: Config) : Closeable {
     private val raw = context.getSystemService(AudioManager::class.java)!!
         .getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED).toBoolean()
-    private val initial = inputs(context)
-    private var selected = initial.find {
-        it.id == config.deviceId && (config.deviceName.isBlank() || inputLabel(it) == config.deviceName)
-    }
-    private val selectedName = selected?.let(::inputLabel) ?: config.deviceName
-    // A second receiver with the same model name is not a reconnection of the selected one.
-    private val otherIds = initial.filter { selected != null && it.id != config.deviceId && inputLabel(it) == selectedName }
-        .mapTo(mutableSetOf()) { it.id }
-    private var ambiguous = false
+    private val selection = InputSelection(config.deviceId, config.deviceName)
+    private var fallback = false
     private var recorder: AudioRecord? = null
     private var shorts: ShortArray? = null
     private var requestedId = 0
@@ -87,22 +82,10 @@ internal class Mic(private val context: Context, private val config: Config) : C
     private fun target(): AudioDeviceInfo? {
         if (config.deviceId == 0) return null
         val available = inputs(context)
-        val previous = selected
-        val matches = available.filter {
-            inputLabel(it) == selectedName && (previous == null || it.type == previous.type)
-        }
-        val candidates = matches.filterNot { it.id in otherIds }
-        // USB port IDs (and sometimes addresses) change on reattachment.
-        val device = candidates.find { it.id == (previous?.id ?: config.deviceId) }
-            ?: candidates.singleOrNull { it.address.isNotEmpty() && it.address == previous?.address }
-            ?: candidates.singleOrNull()
-        ambiguous = device == null && matches.isNotEmpty()
-        if (device != null) {
-            selected = device
-            matches.forEach { if (it.id != device.id) otherIds.add(it.id) }
-            return device
-        }
-        return available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        val id = selection.select(available.map { it.asPort() })
+        fallback = id == null
+        return if (id == null) available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            else available.firstOrNull { it.id == id }
     }
 
     private fun prefer(r: AudioRecord, device: AudioDeviceInfo?) {
@@ -175,9 +158,9 @@ internal class Mic(private val context: Context, private val config: Config) : C
         warning = when {
             muted -> "Android отключил звук микрофона"
             routed == null -> "Android не подтвердил вход"
-            ambiguous -> "Похожие входы · проверь микрофон · " + inputLabel(routed)
+            selection.ambiguous -> "Похожие входы · проверь микрофон · " + inputLabel(routed)
             device != null && device.id != routed.id -> "Выбранный вход недоступен · " + inputLabel(routed)
-            config.deviceId != 0 && selectedName != inputLabel(routed) -> "Выбранный вход отключён · " + inputLabel(routed)
+            fallback -> "Выбранный вход отключён · " + inputLabel(routed)
             else -> ""
         }
         val src = sourceName(active?.audioSource ?: r.audioSource)

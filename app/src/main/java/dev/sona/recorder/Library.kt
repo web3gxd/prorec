@@ -1,5 +1,15 @@
 package dev.sona.recorder
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.core.net.toUri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,42 +36,120 @@ import java.io.File
 import java.util.*
 import kotlin.math.*
 
-@Composable fun Library(takes:List<Take>,back:()->Unit,select:(Take)->Unit){
-    val colors=MaterialTheme.colorScheme
-    var search by rememberSaveable{mutableStateOf("")}
-    val shown=remember(takes,search){takes.filter{t->t.title.contains(search,true)||t.marks.any{it.label.contains(search,true)}}}
-    Column(Modifier.fillMaxSize().padding(horizontal=18.dp),horizontalAlignment=Alignment.CenterHorizontally){
-        Header("Записи",back)
-        if(takes.isEmpty()){
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(112.dp).background(colors.primaryContainer,RoundedCornerShape(38.dp)),contentAlignment=Alignment.Center){Glyph("music-library-2",50,colors.onPrimaryContainer)}
-            Text("Пока нет записей",fontWeight=FontWeight.SemiBold,fontSize=24.sp,modifier=Modifier.padding(top=22.dp,bottom=8.dp))
-            Text("После остановки дубль появится здесь\nвместе с метками и обработкой.",textAlign=TextAlign.Center,color=colors.onSurfaceVariant)
-            Button(back,Modifier.padding(top=18.dp).height(52.dp)){ Text("К диктофону") }
-            Spacer(Modifier.weight(1.3f))
-        }else{
-            OutlinedTextField(search,{search=it},Modifier.fillMaxWidth(),placeholder={Text("Найти запись или метку")},shape=CircleShape,singleLine=true)
-            Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=16.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                Text("Всего  ·  "+shown.size,fontWeight=FontWeight.SemiBold)
-                Text(clock(shown.sumOf{it.millis}),color=colors.onSurfaceVariant)
-            }
-            LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=32.dp)){
-                items(shown,key={it.id}) { take->
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainer).clickable{select(take)}.padding(16.dp),
-                        verticalArrangement=Arrangement.spacedBy(9.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text(take.title,Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            Text(clock(take.millis),color=colors.primary,fontWeight=FontWeight.Bold)
-                        }
-                        Wave(take.peaks,Modifier.fillMaxWidth().height(64.dp).background(Ink,RoundedCornerShape(14.dp)).padding(8.dp),marks=take.marks,end=take.frames)
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            Text(take.config.short()+" · "+take.config.hz()+" · "+take.config.recipe.name,Modifier.weight(1f),color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
-                            Glyph("bookmark",16,colors.primary)
-                            Text(take.marks.size.toString(),fontSize=14.sp)
-                            Glyph("alt-arrow-right",16)
-                        }
-                    }
+@Composable
+internal fun Library(takes: List<Take>, back: () -> Unit, select: (LibraryHit) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var search by rememberSaveable { mutableStateOf("") }
+    val shown = remember(takes, search) { findTakes(takes, search) }
+    val duration = remember(shown) { shown.sumOf { it.take.millis } }
+    val list = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    fun update(value: String) {
+        search = value.take(128)
+        list.requestScrollToItem(0)
+    }
+    BackHandler(enabled = search.isNotEmpty()) { update(""); focus.clearFocus() }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Header("Записи", back)
+        if (takes.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+            ) {
+                Box(Modifier.size(108.dp).background(colors.primaryContainer, RoundedCornerShape(38.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Glyph("music-library-2", 48, colors.onPrimaryContainer)
                 }
+                Text("Пока нет записей", fontWeight = FontWeight.SemiBold, fontSize = 24.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.padding(top = 22.dp, bottom = 8.dp))
+                Text("После остановки дубль появится здесь вместе с метками и обработкой.",
+                    textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+                Button(back, Modifier.padding(top = 18.dp).heightIn(min = 52.dp)) { Text("К диктофону") }
+            }
+            return@Column
+        }
+        OutlinedTextField(
+            value = search, onValueChange = ::update, singleLine = true,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Найти запись или метку" },
+            placeholder = { Text("Запись или метка", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            shape = CircleShape,
+            trailingIcon = if (search.isEmpty()) null else {
+                { IconButton(onClick = { update("") }, modifier = Modifier.semantics {
+                    contentDescription = "Очистить поиск"
+                }) { Glyph("close-circle") } }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
+        )
+        LazyColumn(
+            state = list, modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 36.dp)
+        ) {
+            item(key = "count") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp).padding(top = 14.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    val label = if (search.isBlank()) "Всего" else "Найдено"
+                    Text("$label  ·  ${shown.size}", fontWeight = FontWeight.SemiBold)
+                    Text(clock(duration), color = colors.onSurfaceVariant)
+                }
+            }
+            if (shown.isEmpty()) item {
+                Text("Совпадений нет", Modifier.padding(12.dp), color = colors.onSurfaceVariant)
+            }
+            items(shown, key = { it.take.id }) { hit ->
+                RecordingCard(hit) { focus.clearFocus(); select(hit) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val take = hit.take
+    val manual = remember(take.marks) { take.manualCount }
+    val events = take.marks.size - manual
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainer)
+            .clickable(onClick = open, role = Role.Button,
+                onClickLabel = if (hit.marker != null) "Открыть на найденной метке" else "Открыть запись")
+            .padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(take.title, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(clock(take.millis), color = colors.primary, fontWeight = FontWeight.Bold)
+        }
+        Wave(take.peaks, Modifier.fillMaxWidth().height(62.dp).background(Ink, RoundedCornerShape(16.dp))
+            .padding(8.dp), marks = take.marks, end = take.frames,
+            position = hit.marker?.let { hit.startFrame.toFloat() / take.frames.coerceAtLeast(1L) })
+        if (hit.marker != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Glyph("bookmark-bold", 17, colors.primary)
+                Text(hit.marker.label, Modifier.weight(1f), fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(frameClock(hit.startFrame, take.config.rate), color = colors.primary, fontSize = 13.sp)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(take.config.short() + " · " + take.config.hz() + " · " + take.config.recipe.name,
+                    Modifier.weight(1f), color = colors.onSurfaceVariant, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, fontSize = 13.sp, lineHeight = 17.sp)
+                if (manual != 0) {
+                    Glyph("bookmark-bold", 15, colors.primary)
+                    Text("$manual", fontSize = 14.sp, modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = "Ручных меток · $manual"
+                    })
+                }
+                if (events != 0) {
+                    Text("Авто $events", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                }
+                Glyph("alt-arrow-right", 16)
             }
         }
     }
@@ -72,17 +160,39 @@ import kotlin.math.*
     var label by rememberSaveable{mutableStateOf(existing?.label?:"")}
     Sheet(if(existing==null)"Новая метка" else "Изменить метку",close){
         OutlinedTextField(label,{label=it.take(100)},Modifier.fillMaxWidth(),placeholder={Text("Название метки")},singleLine=true,shape=RoundedCornerShape(18.dp))
-        for((k,v)in types){
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp)).background(if(k==kind)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)
-                .clickable{kind=k}.padding(horizontal=16.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                Box(Modifier.size(26.dp).background(Ink,CircleShape),contentAlignment=Alignment.Center){Glyph("bookmark-bold",15,markColor(k))}
-                Text(v,Modifier.weight(1f))
-                if(k==kind)Glyph("check-circle-bold",22,MaterialTheme.colorScheme.primary)
+        val choices = if (existing?.kind == "auto") mapOf("auto" to "Событие диктофона") + types else types
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((k, v) in choices) {
+                val selected = k == kind
+                val colors = MaterialTheme.colorScheme
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
+                    .background(if (selected) colors.primaryContainer else colors.surfaceContainer)
+                    .selectable(selected, role = Role.RadioButton) { kind = k }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(26.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
+                        Glyph(if (k == "auto") "soundwave" else "bookmark-bold", 15, markColor(k))
+                    }
+                    Text(v, Modifier.weight(1f))
+                    if (selected) Glyph("check-circle-bold", 22, colors.primary)
+                }
             }
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-            if(remove!=null)OutlinedButton(remove,Modifier.height(52.dp)){Text("Удалить")}
-            Button({accept(kind,label.trim().ifBlank{types[kind]?:"Метка"})},Modifier.weight(1f).height(52.dp)){Text("Сохранить")}
+        val confirm = @Composable { modifier: Modifier ->
+            Button({ accept(kind, label.trim().ifBlank { choices[kind] ?: "Метка" }) },
+                modifier.heightIn(min = 52.dp)) { Text("Сохранить") }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (remove == null) confirm(Modifier.fillMaxWidth())
+            else if (maxWidth < 238.dp * LocalDensity.current.fontScale) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    confirm(Modifier.fillMaxWidth())
+                    OutlinedButton(remove, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Удалить") }
+                }
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(remove, Modifier.heightIn(min = 52.dp)) { Text("Удалить") }
+                confirm(Modifier.weight(1f))
+            }
         }
     }
 }
@@ -92,16 +202,79 @@ private fun frameClock(frame: Long, rate: Int): String {
     return clock(ms) + ".%03d".format(Locale.US, ms % 1000)
 }
 
+@Composable
+private fun MixOption(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .toggleable(checked, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 48.dp).padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f), fontSize = 14.sp)
+        Switch(checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun PreviewSwitch(mix: Boolean, change: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.clip(CircleShape).background(Color(0xff3d3252)).selectableGroup().padding(3.dp)) {
+        listOf("Оригинал", "Микс").forEachIndexed { index, name ->
+            val selected = mix == (index == 1)
+            Box(
+                Modifier.weight(1f).clip(CircleShape).background(if (selected) Lilac else Color.Transparent)
+                    .selectable(selected, role = Role.Tab) { if (!selected) change(index == 1) }
+                    .heightIn(min = 46.dp).padding(horizontal = 3.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(name, color = if (selected) Ink else Color.White, fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportRow(
+    mix: Boolean, bypass: Boolean, playing: Boolean, preparing: Boolean,
+    play: () -> Unit, add: () -> Unit, change: (Boolean) -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        val tight = maxWidth < 150.dp * LocalDensity.current.fontScale + 120.dp
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val caption = if (preparing) "Отмена" else if (playing) "Пауза" else "Слушать"
+                if (tight || bypass) {
+                    Button(onClick = play, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+                        Glyph(if (playing || preparing) "pause-bold" else "play-bold", 20, Ink)
+                        Spacer(Modifier.width(6.dp))
+                        Text(caption)
+                    }
+                } else {
+                    CircleAction(if (playing || preparing) "pause-bold" else "play-bold",
+                        if (preparing) "Отменить подготовку" else if (playing) "Пауза" else "Воспроизвести",
+                        play, Mint, Ink, 56, 24)
+                    PreviewSwitch(mix, change, Modifier.weight(1f))
+                }
+                CircleAction("bookmark-plus", "Добавить метку", add, Color(0xff46385f), Lilac)
+            }
+            if (tight && !bypass) PreviewSwitch(mix, change, Modifier.fillMaxWidth())
+        }
+    }
+}
+
 private val saves=Mutex()
-@Composable fun Detail(initial:Take,back:()->Unit){
+@Composable fun Detail(initial: Take, startFrame: Long, back: () -> Unit) {
     val ctx=LocalContext.current
     val app=ctx.applicationContext
     val colors=MaterialTheme.colorScheme
     var t by remember(initial.id){mutableStateOf(initial)}
     var modal by rememberSaveable(t.id){mutableStateOf("")}
     var index by rememberSaveable(t.id){mutableIntStateOf(-1)}
-    var frame by rememberSaveable(t.id){mutableLongStateOf(0)}
-    var mix by rememberSaveable(t.id){mutableStateOf(false)}
+    var frame by rememberSaveable(t.id) { mutableLongStateOf(startFrame.coerceIn(0L, t.frames)) }
+    var mix by rememberSaveable(t.id) { mutableStateOf(!t.config.recipe.bypass) }
     var playing by remember{mutableStateOf(false)}
     var preparing by remember{mutableStateOf(false)}
     var player by remember{mutableStateOf<Preview?>(null)}
@@ -137,6 +310,11 @@ private val saves=Mutex()
     fun seek(to: Long) {
         frame = to.coerceIn(0L, t.frames)
         player?.seek(frame)
+    }
+    val detailList = rememberLazyListState()
+    fun jump(to: Long) {
+        seek(to.coerceAtMost((t.frames - 1).coerceAtLeast(0L)))
+        scope.launch { detailList.animateScrollToItem(1) }
     }
     fun play() {
         if (preparing || playing) { release(); return }
@@ -179,7 +357,7 @@ private val saves=Mutex()
             CircleAction("info-circle","О записи",{open("info")})
             CircleAction("share","Экспорт",{open("export")})
         }
-        LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=40.dp)){
+        LazyColumn(Modifier.fillMaxSize(),state=detailList,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=40.dp)){
             item{
                 Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.clickable{open("name")}.padding(vertical=4.dp)){
                     Text(t.title,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=24.sp,letterSpacing=(-.6).sp,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -189,80 +367,135 @@ private val saves=Mutex()
             }
             item{
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink).padding(16.dp)){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                        Text(frameClock(dragging ?: frame, t.config.rate),color=Mint,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
-                        Text(clock(t.millis),color=Lilac)
+                    val cursor = dragging ?: frame
+                    val rate = t.config.rate
+                    val elapsed = frameClock(cursor, rate)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stack = maxWidth < 212.dp * LocalDensity.current.fontScale
+                        val duration = @Composable { Text(clock(t.millis), color = Lilac, fontSize = 14.sp) }
+                        val position = @Composable { Text(elapsed, color = Mint, fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold) }
+                        if (stack) Column { position(); duration() }
+                        else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) { position(); duration() }
                     }
-                    val progress=(dragging ?: frame).toFloat()/t.frames.coerceAtLeast(1L)
-                    Wave(t.peaks,Modifier.fillMaxWidth().padding(vertical=10.dp).height(102.dp).pointerInput(t.frames){
+                    val progress = cursor.toFloat() / t.frames.coerceAtLeast(1L)
+                    Wave(t.peaks, Modifier.fillMaxWidth().padding(vertical = 10.dp).height(102.dp).pointerInput(t.frames) {
                         detectTapGestures { seek((t.frames * (it.x.toDouble() / size.width)).roundToLong()) }
-                    },marks=t.marks,end=t.frames,position=progress)
-                    Slider(rememberControlledSlider(progress), { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
-                        Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                        onValueChangeFinished = { dragging?.let { seek(it) }; dragging = null }, colors=SliderDefaults.colors(thumbColor=Mint,activeTrackColor=Mint,inactiveTrackColor=Color(0xff54486b)))
-                    Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        CircleAction(if(playing||preparing)"pause-bold" else "play-bold",if(preparing)"Отменить подготовку" else if(playing)"Пауза" else "Воспроизвести",{play()},Mint,Ink,56,24)
-                        Row(Modifier.weight(1f).clip(CircleShape).background(Color(0xff3d3252)).padding(3.dp)){
-                            listOf("Оригинал","Микс").forEachIndexed{i,name->
-                                val enabled=mix==(i==1)
-                                Text(name,Modifier.weight(1f).clip(CircleShape).background(if(enabled)Lilac else Color.Transparent).clickable{
-                                    release();mix=i==1
-                                }.padding(vertical=12.dp),color=if(enabled)Ink else Color.White,fontWeight=FontWeight.Medium,fontSize=13.sp,textAlign=TextAlign.Center)
-                            }
-                        }
-                        CircleAction("bookmark-plus","Добавить метку",{index=-1;open("mark")},Color(0xff46385f),Lilac)
-                    }
+                    }, marks = t.marks, end = t.frames, position = progress)
+                    Slider(
+                        rememberControlledSlider(progress),
+                        { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
+                        Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Позиция в записи"
+                            stateDescription = elapsed
+                        },
+                        onValueChangeFinished = { dragging?.let { seek(it) }; dragging = null },
+                        colors = SliderDefaults.colors(thumbColor = Mint, activeTrackColor = Mint,
+                            inactiveTrackColor = Color(0xff54486b))
+                    )
+                    TransportRow(mix, t.config.recipe.bypass, playing, preparing,
+                        play = ::play, add = { index = -1; open("mark") }, change = { release(); mix = it })
                     if(preparing)Text("Подготовка аудио…",Modifier.padding(top=7.dp),fontSize=13.sp,color=Lilac)
                 }
             }
             item{
                 Column(Modifier.fillMaxWidth().background(colors.surfaceContainer,RoundedCornerShape(24.dp)).padding(13.dp)){
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp)).clickable{open("preset")}.padding(5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                        Glyph("tuning-2",25,colors.primary)
-                        Text(t.config.recipe.name,Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=18.sp)
-                        Text("Эффекты",color=colors.primary,fontSize=13.sp)
-                        Glyph("alt-arrow-right",17,colors.primary)
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp))
+                        .clickable(onClickLabel = "Настроить обработку", role = Role.Button) { open("preset") }
+                        .heightIn(min = 48.dp).padding(5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Glyph("tuning-2", 25, colors.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(t.config.recipe.name, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(if (t.config.recipe.bypass) "Обработка выключена" else "Обработка",
+                                color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp)
+                        }
+                        Glyph("alt-arrow-right", 17, colors.primary)
                     }
-                    if(!t.config.recipe.bypass){
-                        Row(Modifier.padding(horizontal=5.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text("Поправка усиления",Modifier.weight(1f),fontSize=14.sp)
-                            Text(gainText(offset),color=colors.primary,fontWeight=FontWeight.SemiBold)
+                    if (!t.config.recipe.bypass) {
+                        Row(Modifier.padding(horizontal = 5.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Поправка усиления", Modifier.weight(1f), fontSize = 14.sp)
+                            Text(gainText(offset), color = colors.primary, fontWeight = FontWeight.SemiBold)
                         }
-                        Slider(rememberControlledSlider(offset,-24f..24f),{offset=(it*2).roundToInt()/2f},onValueChangeFinished={save(t.copy(offset=offset));mix=true},modifier=Modifier.height(32.dp))
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text("Усиление из дубля",Modifier.weight(1f),fontSize=14.sp)
-                            Switch(t.originalGain,{save(t.copy(originalGain=it));mix=true})
+                        Slider(rememberControlledSlider(offset, -24f..24f), { offset=(it*2).roundToInt()/2f },
+                            onValueChangeFinished = { save(t.copy(offset = offset)); mix = true },
+                            modifier = Modifier.fillMaxWidth().semantics {
+                                contentDescription = "Поправка усиления"
+                                stateDescription = gainText(offset)
+                            })
+                        MixOption("Усиление из дубля", t.originalGain) {
+                            save(t.copy(originalGain = it)); mix = true
                         }
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text("Автозащита",Modifier.weight(1f),fontSize=14.sp)
-                            Switch(t.config.protect,{save(t.copy(config=t.config.copy(protect=it)));mix=true})
+                        MixOption("Автозащита", t.config.protect) {
+                            save(t.copy(config = t.config.copy(protect = it))); mix = true
                         }
                     }
                 }
             }
             item {
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    FilledTonalButton({open("export")},Modifier.weight(1f).height(54.dp),enabled=!busy,contentPadding=PaddingValues(horizontal=10.dp)){
-                        Glyph("share",19);Spacer(Modifier.width(6.dp));Text("Аудио")
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val audio = @Composable { modifier: Modifier ->
+                        FilledTonalButton({ open("export") }, modifier.heightIn(min = 54.dp), enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)) {
+                            Glyph("share", 19)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Аудио")
+                        }
                     }
-                    Button({open("resolve")},Modifier.weight(1.4f).height(54.dp),enabled=!busy,contentPadding=PaddingValues(horizontal=8.dp)){
-                        Glyph("folder-with-files",20);Spacer(Modifier.width(6.dp));Text("Для Resolve")
+                    val resolve = @Composable { modifier: Modifier ->
+                        Button({ open("resolve") }, modifier.heightIn(min = 54.dp), enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
+                            Glyph("folder-with-files", 20)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Для Resolve")
+                        }
+                    }
+                    if (maxWidth < 248.dp * LocalDensity.current.fontScale) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            audio(Modifier.fillMaxWidth())
+                            resolve(Modifier.fillMaxWidth())
+                        }
+                    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        audio(Modifier.weight(1f))
+                        resolve(Modifier.weight(1.4f))
                     }
                 }
             }
-            item{
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Text("Метки · "+t.marks.size,Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=21.sp)
-                    TextButton({open("history")}){Text("История gain")}
+            item {
+                val manual = remember(t.marks) { t.manualCount }
+                val automatic = t.marks.size - manual
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val tight = maxWidth < 282.dp * LocalDensity.current.fontScale
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Метки · $manual", fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
+                            if (automatic > 0) Text("Авто · $automatic", color = colors.onSurfaceVariant, fontSize = 14.sp)
+                        }
+                        if (tight) CircleAction("history", "История усиления", { open("history") })
+                        else TextButton({ open("history") }) { Text("История gain") }
+                    }
                 }
             }
-            itemsIndexed(t.marks){i,m->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(colors.surfaceContainer).clickable{seek(m.frame)}.padding(start=12.dp,end=4.dp,top=4.dp,bottom=4.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                    Box(Modifier.size(34.dp).background(Ink,CircleShape),contentAlignment=Alignment.Center){Glyph("bookmark-bold",18,markColor(m.kind))}
-                    Text(m.label,Modifier.weight(1f),fontSize=15.sp)
-                    Text(frameClock(m.frame,t.config.rate),fontSize=13.sp,color=colors.onSurfaceVariant)
-                    CircleAction("pen","Изменить метку",{index=i;open("mark")},size=17)
+            itemsIndexed(t.marks) { i, m ->
+                val automatic = m.kind == "auto"
+                val time = frameClock(m.frame, t.config.rate)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
+                        .clickable(onClickLabel = "Перейти к метке", role = Role.Button) { jump(m.frame) }
+                        .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(Modifier.size(34.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
+                        Glyph(if (automatic) "soundwave" else "bookmark-bold", 18, markColor(m.kind))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(m.label, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+                        Text(if (automatic) "$time   ·   Авто" else time, fontSize = 13.sp,
+                            color = colors.onSurfaceVariant, lineHeight = 18.sp)
+                    }
+                    CircleAction("pen", "Изменить метку $time", { index = i; open("mark") }, size = 17)
                 }
             }
             item{
@@ -288,11 +521,11 @@ private val saves=Mutex()
             Text("При смене эффектов автозащита рассчитывается заново. Здесь показаны значения во время записи.",fontSize=14.sp,color=colors.onSurfaceVariant)
             val events=(t.gains.map{it to "Вручную"}+t.autos.map{it to "Авто"}).sortedBy{it.first.frame}
             events.takeLast(250).forEach{(event,name)->
-                Text(frameClock(event.frame,t.config.rate)+"   ·   "+name+"   "+gainText(event.db),Modifier.fillMaxWidth().clickable{seek(event.frame);close()}.padding(8.dp))
+                Text(frameClock(event.frame,t.config.rate)+"   ·   "+name+"   "+gainText(event.db),Modifier.fillMaxWidth().clickable{jump(event.frame);close()}.padding(8.dp))
             }
             if(events.size>250)Text("Показано 250 последних изменений.")
         }
-        "preset"->PresetSheet(t.config.recipe,{save(t.copy(config=t.config.copy(recipe=it)));mix=true;close()},close,t.config.rate)
+        "preset"->PresetSheet(t.config.recipe,{save(t.copy(config=t.config.copy(recipe=it)));mix=!it.bypass;close()},close,t.config.rate)
         "mark"->{
             val m=t.marks.getOrNull(index)
             MarkEditor({kind,label->
