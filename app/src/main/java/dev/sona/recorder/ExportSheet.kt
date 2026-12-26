@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -150,20 +152,24 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                     fontSize = 13.sp, color = colors.onSurfaceVariant)
             }
         }
-        Row(Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(28.dp)).padding(4.dp)) {
-            for ((i, title) in listOf("Исходник", "Обработка").withIndex()) {
-                val selected = mix == (i == 1)
-                Row(Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
-                    .background(if (selected) colors.primary else colors.surfaceContainer)
-                    .selectable(selected, enabled = !busy, role = Role.RadioButton) { mix = i == 1 }
-                    .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center) {
-                    if (selected) {
-                        Glyph("check-circle-bold", 18, colors.onPrimary)
-                        Spacer(Modifier.width(6.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(28.dp)).padding(4.dp)) {
+            FlowRow(Modifier.fillMaxWidth().selectableGroup(),
+                maxItemsInEachRow = if (maxWidth < 245.dp * LocalDensity.current.fontScale) 1 else 2) {
+                for ((i, title) in listOf("Исходник", "Обработка").withIndex()) {
+                    val selected = mix == (i == 1)
+                    Row(Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
+                        .background(if (selected) colors.primary else colors.surfaceContainer)
+                        .selectable(selected, enabled = !busy, role = Role.RadioButton) { mix = i == 1 }
+                        .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center) {
+                        if (selected) {
+                            Glyph("check-circle-bold", 18, colors.onPrimary)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                            color = if (selected) colors.onPrimary else colors.onSurfaceVariant)
                     }
-                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                        color = if (selected) colors.onPrimary else colors.onSurfaceVariant)
                 }
             }
         }
@@ -178,18 +184,21 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
         if (resolve) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ExportMenu("Кадров/с", speed, listOf("23.976", "24", "25", "29.97", "29.97 DF",
-                    "30", "48", "50", "59.94", "59.94 DF", "60"), !busy, Modifier.weight(.44f)) { speed = it }
-                OutlinedTextField(
-                    value = digits, onValueChange = { digits = it.filter { ch -> ch in '0'..'9' }.take(8) },
-                    label = { Text("Старт EDL") }, singleLine = true, enabled = !busy,
-                    modifier = Modifier.weight(.56f), isError = !valid, shape = RoundedCornerShape(18.dp),
-                    visualTransformation = tcMask(drop),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
-                )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                    maxItemsInEachRow = if (maxWidth < 300.dp * LocalDensity.current.fontScale) 1 else 2) {
+                    ExportMenu("Кадров/с", speed, listOf("23.976", "24", "25", "29.97", "29.97 DF",
+                        "30", "48", "50", "59.94", "59.94 DF", "60"), !busy, Modifier.weight(.44f)) { speed = it }
+                    OutlinedTextField(
+                        value = digits, onValueChange = { digits = it.filter { ch -> ch in '0'..'9' }.take(8) },
+                        label = { Text("Старт EDL") }, singleLine = true, enabled = !busy,
+                        modifier = Modifier.weight(.56f), isError = !valid, shape = RoundedCornerShape(18.dp),
+                        visualTransformation = tcMask(drop),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
+                    )
+                }
             }
             if (!valid) Text("Введи 8 цифр таймкода. Проверь кадры для $speed кадр/с.",
                 color = colors.error, style = MaterialTheme.typography.bodySmall)

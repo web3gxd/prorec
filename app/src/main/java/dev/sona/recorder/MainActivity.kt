@@ -128,19 +128,23 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
             }
         }
     }
+    val activity = LocalActivity.current
     val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
         val action = pending
         pending = ""
         if (action !in listOf("start", "test")) return@rememberLauncherForActivityResult
         if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)launch(action)
-        else Session.status.value="Для записи разреши доступ к микрофону в настройках prorec"
+        else if (activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false) {
+            modal = "micAccess"
+        } else Session.status.value = "Без доступа к микрофону запись недоступна"
     }
     fun begin(action:String){
         if(busy||starting||live!=null)return
         val missing=mutableListOf<String>()
         if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)missing+=Manifest.permission.RECORD_AUDIO
-        if(Build.VERSION.SDK_INT>=33&&context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&
-            !context.getSharedPreferences("sona",0).getBoolean("asked",false)) {
+        if (Build.VERSION.SDK_INT >= 33 && askNotifications(action, Build.VERSION.SDK_INT,
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+            context.getSharedPreferences("sona",0).getBoolean("asked",false))) {
             missing+=Manifest.permission.POST_NOTIFICATIONS
             context.getSharedPreferences("sona",0).edit { putBoolean("asked",true) }
         }
@@ -172,6 +176,7 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     when(modal){
         "preset"->PresetSheet(c.recipe,{setConfig(context,c.copy(recipe=it));modal=""},close)
         "test"->TestInput(c,close)
+        "micAccess" -> MicAccessDialog(close)
         "mark"->if(live!=null)MarkEditor({kind,text->command(context,"mark"){putExtra("frame",markAt);putExtra("kind",kind);putExtra("label",text)};modal=""},close) else LaunchedEffect(Unit){close()}
         "input","format","settings"->Settings(c,modal,mode,theme,close)
     }

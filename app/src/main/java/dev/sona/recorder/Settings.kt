@@ -1,6 +1,8 @@
 package dev.sona.recorder
 
 import android.content.Context
+import android.app.NotificationManager
+import android.provider.Settings as AndroidSettings
 import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -10,7 +12,6 @@ import android.net.Uri
 import androidx.core.net.toUri
 import android.os.SystemClock
 import android.provider.DocumentsContract
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -24,14 +25,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -73,7 +75,14 @@ private fun Choice(title: String, description: String, selected: Boolean, choose
 }
 
 @Composable
-private fun Segments(items: List<String>, index: Int, choose: (Int) -> Unit) {
+private fun Segments(items: List<String>, index: Int, choose: (Int) -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val minWidth = 48.dp + 8.dp * items.maxOf { it.length } * LocalDensity.current.fontScale
+    if (maxWidth < minWidth * items.size) {
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            items.forEachIndexed { i, label -> Choice(label, "", i == index) { choose(i) } }
+        }
+        return@BoxWithConstraints
+    }
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         items.forEachIndexed { i, label ->
             SegmentedButton(
@@ -229,7 +238,12 @@ private fun Storage(c: Config) {
                 else "Рядом с аудио сохраняются метки и настройки обработки в .prorec.json.")
             if (note.isNotBlank()) Caption(note)
             val enabled = !busy && live == null
-            FilledTonalButton(onClick = { picker.launch(c.folder.takeIf { it.isNotBlank() }?.let(Uri::parse)) },
+            FilledTonalButton(onClick = {
+                try { picker.launch(c.folder.takeIf { it.isNotBlank() }?.let(Uri::parse)) }
+                catch (_: android.content.ActivityNotFoundException) {
+                    note = "В Android нет доступного приложения для выбора папки"
+                }
+            },
                 enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("Выбрать папку") }
             if (c.folder.isNotEmpty()) TextButton(
                 onClick = { setConfig(ctx, c.copy(folder = "")); note = "" }, enabled = enabled,
@@ -285,15 +299,65 @@ fun Settings(c: Config, section: String, mode: Int, theme: (Int) -> Unit, close:
                 Switch(checked = enabled && c.protect, onCheckedChange = null, enabled = enabled)
             }
             Storage(c)
+            NotificationAccess()
             Label("Тема")
             Segments(listOf("Система", "Светлая", "Тёмная"), mode, theme)
             val links = LocalUriHandler.current
+            var linkError by remember { mutableStateOf(false) }
+            fun follow(url: String) { linkError = runCatching { links.openUri(url) }.isFailure }
             Caption("Иконки Solar от 480 Design. Адаптированы для Android и перекрашены под тему.")
             Row {
-                TextButton({ links.openUri("https://icon-sets.iconify.design/solar/") }) { Text("Solar") }
-                TextButton({ links.openUri("https://creativecommons.org/licenses/by/4.0/") }) { Text("CC BY 4.0") }
+                TextButton({ follow("https://icon-sets.iconify.design/solar/") }) { Text("Solar") }
+                TextButton({ follow("https://creativecommons.org/licenses/by/4.0/") }) { Text("CC BY 4.0") }
             }
+            if (linkError) Caption("Не удалось открыть ссылку. Проверь, установлен ли браузер.")
         }
+    }
+}
+
+private fun Context.openPermissions(notifications: Boolean = false): Boolean {
+    val intent = if (notifications) Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, packageName)
+    else Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+    return runCatching { startActivity(intent) }.isSuccess
+}
+
+@Composable
+internal fun MicAccessDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Доступ к микрофону") },
+        text = { Text("Открой «Разрешения» → «Микрофон» в настройках prorec. После возврата нажми кнопку ещё раз.") },
+        confirmButton = {
+            TextButton({
+                if (!ctx.openPermissions()) Session.status.value = "Открой настройки prorec вручную"
+                close()
+            }) { Text("Настройки") }
+        },
+        dismissButton = { TextButton(close) { Text("Закрыть") } }
+    )
+}
+
+@Composable
+private fun NotificationAccess() {
+    val ctx = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    var blocked by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val manager = ctx.getSystemService(NotificationManager::class.java) ?: return@repeatOnLifecycle
+            val asked = ctx.getSharedPreferences("sona", 0).getBoolean("asked", false)
+            blocked = (android.os.Build.VERSION.SDK_INT < 33 || asked) && (!manager.areNotificationsEnabled() ||
+                manager.getNotificationChannel("capture")?.importance == NotificationManager.IMPORTANCE_NONE)
+        }
+    }
+    if (!blocked) return
+    Caption(if (error) "Включи уведомления в системных настройках prorec."
+        else "Чтобы ставить метки и управлять записью из шторки, разреши уведомления prorec.")
+    FilledTonalButton({ error = !ctx.openPermissions(notifications = true) }, Modifier.fillMaxWidth()) {
+        Text("Настроить уведомления")
     }
 }
 
@@ -341,7 +405,13 @@ private suspend fun measure(ctx: Context, c: Config, report: (Probe) -> Unit) = 
             val count = mic.read(samples)
             check(count >= 0)
             if (count == 0) { delay(4); continue }
-            for (i in 0 until count) peak = maxOf(peak, abs(samples[i]))
+            for (i in 0 until count) {
+                if (!samples[i].isFinite()) {
+                    report(Probe(input = "Проверка прервана", warning = "Некорректный сигнал. Повтори проверку.", complete = true))
+                    return@withContext
+                }
+                peak = maxOf(peak, abs(samples[i]))
+            }
             maximum = maxOf(peak, maximum)
             dsp.process(samples, count, 0f, false)
             for (i in 0 until count) processed = maxOf(processed, abs(samples[i]))
@@ -360,7 +430,7 @@ private suspend fun measure(ctx: Context, c: Config, report: (Probe) -> Unit) = 
 @Composable
 fun TestInput(c: Config, close: () -> Unit) {
     val ctx = LocalContext.current
-    val owner = LocalActivity.current as LifecycleOwner
+    val owner = LocalLifecycleOwner.current
     var run by remember { mutableIntStateOf(0) }
     var probe by remember(run) { mutableStateOf(Probe()) }
     LaunchedEffect(owner, run, c) {
@@ -379,15 +449,13 @@ fun TestInput(c: Config, close: () -> Unit) {
     }
     val p = probe
     val colors = MaterialTheme.colorScheme
-    val ceiling = if (c.recipe.chain.filterNot { it in c.recipe.disabled }.lastOrNull() == Effect.LIMIT) c.recipe.ceiling else 0f
-    val target = minOf(-9f, ceiling - 3f)
-    val suggested = ((target - db(p.processed)) * 2).roundToInt().coerceIn(-48, 48) / 2f
+    val advice = if (p.complete) c.recipe.gainAdvice(p.maximum, p.processed) else null
     val reason = when {
         p.warning.isNotBlank() -> p.warning
         p.maximum >= .999f -> "Перегруз на входе. Отодвинь микрофон или снизь уровень на приёмнике."
         c.recipe.bypass -> "Оригинал · gain выключен"
         !p.complete -> "Скажи несколько слов обычным голосом, затем чуть громче."
-        p.maximum < .002f || p.processed <= 0f -> "Слишком тихо для оценки. Поднеси микрофон ближе."
+        advice == null -> "Слишком тихо для оценки. Поднеси микрофон ближе."
         else -> ""
     }
     Sheet("Проверка микрофона", close) {
@@ -404,11 +472,17 @@ fun TestInput(c: Config, close: () -> Unit) {
             }
         }
         if (reason.isNotEmpty()) Text(reason, color = if (p.warning.isNotEmpty() || p.maximum >= .999f) colors.error else colors.onSurface)
-        else {
+        else if (advice != null) {
+            val suggested = advice.gain
+            val expected = "%.1f".format(java.util.Locale.forLanguageTag("ru"), advice.expected)
             Text("Усиление " + gainText(suggested), fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-            Caption("Для «${c.recipe.name}» по пику до защиты. Цель около ${target.roundToInt()} dBFS. Сейчас " + gainText(c.gain) + ".")
+            Caption("Сейчас " + gainText(c.gain) + ". Расчётный пик для «${c.recipe.name}» до защиты и финального лимитера — $expected dBFS.")
+            if (advice.clamped) {
+                Caption("Цель ${advice.target.roundToInt()} dBFS за пределами ±24 дБ. " +
+                    if (suggested > 0) "Попробуй поднести микрофон ближе." else "Уменьши уровень в цепочке эффектов.")
+            }
             Button({ setConfig(ctx, c.copy(gain = suggested)); close() }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                Text("Применить " + gainText(suggested))
+                Text(if (suggested == c.gain) "Оставить " + gainText(suggested) else "Применить " + gainText(suggested))
             }
         }
         if (p.complete) FilledTonalButton({ run++ }, Modifier.fillMaxWidth()) { Text("Проверить ещё раз") }
