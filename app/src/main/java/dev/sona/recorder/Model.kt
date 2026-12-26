@@ -20,6 +20,7 @@ data class Config(
             Recipe.parse(o.getJSONObject("recipe")),o.optDouble("gain",0.0).toFloat(),
             o.optString("folder"),o.optString("deviceName")).also {
                 require(it.rate in 8000..192000 && it.channels in 1..2 && it.format in formats)
+                require(it.gain in -24f..24f)
             }
     }
 }
@@ -52,17 +53,28 @@ data class Take(
             val id=o.getString("id")
             require(id.matches(Regex("[0-9_]{10,30}")) && o.getInt("version")==1)
             fun line(k:String)=o.optJSONArray(k).readAll { Gain(it.getLong(0),it.getDouble(1).toFloat()) }
-            return Take(id,o.getString("title"),Config.parse(o.getJSONObject("config")),o.getLong("frames"),
+            val frames = o.getLong("frames")
+            require(frames in 0..Long.MAX_VALUE / 1000)
+            require((p?.length() ?: 0) <= 4096)
+            val take = Take(id,o.getString("title"),Config.parse(o.getJSONObject("config")),frames,
                 o.optJSONArray("marks").readAll{Mark(it.getLong(0),it.getString(1),it.getString(2))},
                 line("gains"),List(p?.length()?:0){p!!.getDouble(it).toFloat()},o.optString("input"),
                 line("autos"),o.optString("info"),o.optDouble("offset",0.0).toFloat(),
                 o.optBoolean("originalGain",true),o.optString("media"),o.optString("sidecar"),o.optLong("created"),
                 o.optBoolean("legacyName",true))
+            require(take.offset in -24f..24f && take.title.length <= 256)
+            require(take.peaks.all { it in 0f..1f })
+            require(take.marks.all { it.frame in 0..frames && it.label.length <= 512 })
+            require(take.gains.all { it.frame in 0..frames && it.db in -24f..24f })
+            require(take.autos.all { it.frame in 0..frames && it.db in -24f..0f })
+            return take
         }
     }
 }
 data class Live(val take:Take,val paused:Boolean=false,val peak:Float=0f,val out:Float=0f,val autoDb:Float=0f,val gain:Float=0f,val message:String="",val wave:List<Float> = emptyList())
 object Session {
+    // Read the latest completed audio block on tap, independently of Compose redraws.
+    @Volatile var latestFrame = 0L
     val live=MutableStateFlow<Live?>(null)
     val status=MutableStateFlow("")
     val config=MutableStateFlow(Config())

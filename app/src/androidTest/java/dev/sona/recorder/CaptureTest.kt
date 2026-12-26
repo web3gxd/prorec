@@ -21,7 +21,7 @@ class CaptureTest {
     private val root = File(context.filesDir, "takes")
 
     private fun report(message: String) {
-        instrumentation.sendStatus(2, Bundle().apply { putString("stream", "\nSONA_TEST $message\n") })
+        instrumentation.sendStatus(2, Bundle().apply { putString("stream", "\nPROREC_TEST $message\n") })
     }
 
     private fun awaitState(step: String, condition: () -> Boolean) {
@@ -104,11 +104,20 @@ class CaptureTest {
             awaitState("pause") { Session.live.value?.paused == true }
             val pausedAt = checkNotNull(Session.live.value).take.frames
             Thread.sleep(450)
-            val prefix = File(dir, "capture.f32").readBytes()
+            val prefix = if (format == "WAV32") {
+                val wav = File(dir, "capture.wav.incomplete").readBytes()
+                val header = AudioFiles.waveCaptureHeader(rate, 1, 0)
+                check(wav.copyOf(header.size).contentEquals(header))
+                wav.copyOfRange(header.size, wav.size)
+            } else File(dir, "capture.f32").readBytes()
             check(prefix.size.toLong() == pausedAt * 4 && Session.live.value?.take?.frames == pausedAt)
+            check(Session.latestFrame == pausedAt)
             send("pause")
             awaitState("resume") { (Session.live.value?.take?.frames ?: 0L) > pausedAt + rate / 3 }
-            send("mark") { putExtra("kind", "sync"); putExtra("label", "Проверка SONA") }
+            val tapped = Session.latestFrame
+            check(tapped >= Session.live.value!!.take.frames - rate / 10)
+            Thread.sleep(100) // simulates the time spent naming a live marker
+            send("mark") { putExtra("kind", "sync"); putExtra("frame", tapped); putExtra("label", "Проверка prorec") }
             awaitState("mark") { Session.live.value?.take?.marks?.any { it.kind == "sync" } == true }
             send("mark") { putExtra("kind", "good"); putExtra("frame", pausedAt - 1000); putExtra("label", "Важная фраза") }
             awaitState("second segment") { (Session.live.value?.take?.frames ?: 0L) >= pausedAt + rate }
@@ -125,7 +134,7 @@ class CaptureTest {
             check(take.marks.single { it.kind == "good" }.frame == pausedAt - 1000)
             check(take.marks == take.marks.sortedBy { it.frame })
             check(gain.frame in 1 until pausedAt && mark.frame in (pausedAt + 1) until take.frames)
-            check(mark.label == "Проверка SONA")
+            check(mark.frame == tapped && mark.label == "Проверка prorec")
             val audio = File(dir, take.basename + "." + take.ext)
             val decoded = File.createTempFile("check-", ".f32", dir)
             try {

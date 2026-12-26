@@ -1,0 +1,113 @@
+package dev.sona.recorder
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class FolderIntegrityTest {
+    private val base = InstrumentationRegistry.getInstrumentation().targetContext
+    private fun path(dir: File) =
+        DocumentsContract.buildTreeDocumentUri(base.packageName + ".safdebug", dir.name).toString()
+
+    private fun sandbox(run: (File, Context, Context) -> Unit) {
+        val root = File(base.cacheDir, "sona-saf-" + UUID.randomUUID())
+        check(root.mkdir())
+        fun ctx(name: String) = object : ContextWrapper(base) {
+            override fun getFilesDir() = File(root, name)
+            override fun getCacheDir() = File(root, "cache")
+        }
+        val status = Session.status.value
+        try {
+            run(root, ctx("writer"), ctx("fresh"))
+        } finally {
+            Session.status.value = status
+            assertTrue(root.deleteRecursively())
+        }
+    }
+
+    private fun write(root: File, ctx: Context): Take {
+        val t = Store.newTake(Config(folder=path(root))).copy(frames=1234L,
+            marks = listOf(Mark(72, "Сцена 2", "sync")))
+        Store.checkpoint(ctx,t)
+        Store.openCapture(ctx,t).use { it.write(ByteArray(1234*4)) }
+        Store.finish(ctx,t)
+        return Store.list(ctx).single { it.id==t.id }
+    }
+
+    @Test fun noSourceDeletionOnRenameOrSameLengthCorruption() = sandbox { root, ctx, _ ->
+        for (error in listOf("rename-wave","corrupt-wave")) {
+            val flag = File(root, error).apply { createNewFile() }
+            val saved = write(root,ctx)
+            assertEquals("", saved.media)
+            val file = File(Store.original(ctx,saved).path!!)
+            assertTrue(AudioFiles.verify(file,"WAV32",48000,1,1234))
+            assertTrue(flag.delete())
+        }
+    }
+
+    @Test fun missingFolderCanBeRelinkedWithoutLosingEdits() = sandbox { root, ctx, _ ->
+        val take = write(root,ctx)
+        assertTrue(take.media.startsWith("content:"))
+        val moved = File(base.cacheDir,"sona-saf-" + UUID.randomUUID())
+        check(moved.mkdir())
+        try {
+            for (file in listOf(take.basename+".wav", take.sideName)) {
+                check(File(root,file).renameTo(File(moved,file)))
+            }
+            val newTitle = "Правки в автономном режиме"
+            Store.update(ctx,take.copy(title=newTitle))
+            assertEquals(1, Store.importFolder(ctx,path(moved)))
+            assertEquals(0, Store.importFolder(ctx,path(moved)))
+            val restored = Store.list(ctx).single()
+            assertEquals(newTitle, restored.title)
+            assertEquals(path(moved), restored.config.folder)
+            assertNotEquals(take.media, restored.media)
+            assertTrue(ctx.contentResolver.openInputStream(Uri.parse(restored.media))!!.use{it.read()>=0})
+        } finally { assertTrue(moved.deleteRecursively()) }
+    }
+
+    @Test fun brokenExternalUpdateLeavesLastGoodCopyAndCanRetry() = sandbox { root, ctx, fresh ->
+        val t = write(root,ctx)
+        val flag = File(root,"fail-after-truncate").apply { createNewFile() }
+        val edited = t.copy(title="Новый дубль", offset=4.5f)
+        Store.update(ctx, edited)
+        assertEquals(edited,Store.list(ctx).single())
+        assertEquals(0L,File(root,t.sideName).length())
+        assertEquals(1,Store.importFolder(fresh,path(root)))
+        assertEquals(t.title,Store.list(fresh).single().title)
+        assertTrue(flag.delete())
+        Store.update(ctx,edited)
+        val recovered = Take.parse(JSONObject(File(root,t.sideName).readText()))
+        assertEquals(edited.title,recovered.title)
+        assertEquals(4.5f, recovered.offset, 0f)
+        assertTrue(root.list().orEmpty().none { it.endsWith(".previous.json") })
+    }
+
+    @Test fun mismatchedHeaderAndBadTimelineAreNotImported() = sandbox { root, ctx, fresh ->
+        val t = write(root,ctx)
+        val side = File(root,t.sideName)
+        val original = side.readText()
+        for (invalid in listOf<(JSONObject)->Unit>(
+            { it.getJSONObject("config").put("rate",44100) },
+            { it.getJSONObject("config").put("channels",2) },
+            { it.put("frames",-1234) },
+            { it.getJSONArray("marks").getJSONArray(0).put(0,999999) },
+            { it.put("offset",9999999) }
+        )) {
+            val json = JSONObject(original)
+            invalid(json)
+            side.writeText(json.toString())
+            assertEquals(0,Store.importFolder(fresh,path(root)))
+            assertTrue(Store.list(fresh).isEmpty())
+        }
+        side.writeText(original)
+        assertEquals(1,Store.importFolder(fresh,path(root)))
+    }
+}

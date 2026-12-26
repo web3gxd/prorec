@@ -1,7 +1,8 @@
 package dev.sona.recorder
 
-import android.annotation.SuppressLint
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -13,12 +14,14 @@ import java.io.Closeable
 
 fun inputs(context: Context): List<AudioDeviceInfo> =
     context.getSystemService(AudioManager::class.java)!!.getDevices(AudioManager.GET_DEVICES_INPUTS)
-        .filter { it.type in micTypes }
+        .filter { it.type in micTypes || bluetoothInput(it.type) }
+
+private fun bluetoothInput(type: Int) = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+    (Build.VERSION.SDK_INT >= 31 && type == AudioDeviceInfo.TYPE_BLE_HEADSET)
 
 private val micTypes = setOf(
     AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET,
     AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY,
-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET,
     AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE
 )
 
@@ -28,8 +31,7 @@ fun inputLabel(d: AudioDeviceInfo): String {
         AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Гарнитура"
         AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET,
         AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
-        else -> "Линейный вход"
+        else -> if (bluetoothInput(d.type)) "Bluetooth" else "Линейный вход"
     }
     val name = d.productName.toString().trim()
     return if (name.isBlank() || name == Build.MODEL) type else "$type · $name"
@@ -45,11 +47,11 @@ private fun sourceName(id: Int) = when (id) {
 }
 
 private fun AudioFormat.describe(): String {
-    val bits = when (encoding) {
-        AudioFormat.ENCODING_PCM_FLOAT -> "float32"
-        AudioFormat.ENCODING_PCM_16BIT -> "PCM16"
-        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM24"
-        AudioFormat.ENCODING_PCM_32BIT -> "PCM32"
+    val bits = when {
+        encoding == AudioFormat.ENCODING_PCM_FLOAT -> "float32"
+        encoding == AudioFormat.ENCODING_PCM_16BIT -> "PCM16"
+        Build.VERSION.SDK_INT >= 31 && encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM24"
+        Build.VERSION.SDK_INT >= 31 && encoding == AudioFormat.ENCODING_PCM_32BIT -> "PCM32"
         else -> "код $encoding"
     }
     return "$sampleRate Гц · $channelCount кан. · $bits"
@@ -110,8 +112,9 @@ internal class Mic(private val context: Context, private val config: Config) : C
         runCatching { r.setPreferredDevice(device) }
     }
 
-    @SuppressLint("MissingPermission")
     fun start() {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            throw SecurityException("Нет доступа к микрофону")
         val mask = if (config.channels == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
         val device = target()
         val sources = linkedSetOf(config.source, AudioSource.VOICE_RECOGNITION, AudioSource.MIC)
@@ -123,9 +126,15 @@ internal class Mic(private val context: Context, private val config: Config) : C
                 val format = AudioFormat.Builder().setChannelMask(mask)
                     .setSampleRate(config.rate).setEncoding(encoding).build()
                 val bytes = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
-                val r = AudioRecord.Builder().setAudioSource(src).setAudioFormat(format)
-                    .setBufferSizeInBytes(maxOf(2 * min, config.rate * bytes * config.channels / 2))
-                    .build()
+                // This is headroom for scheduling/storage stalls. Reads still request only 10 ms.
+                val perSecond = config.rate * bytes * config.channels
+                val builder = AudioRecord.Builder().setAudioSource(src).setAudioFormat(format)
+                val r = try {
+                    builder.setBufferSizeInBytes(maxOf(2 * min, 2 * perSecond)).build()
+                } catch (_: UnsupportedOperationException) {
+                    // Some audio servers have a smaller shared-memory budget per track.
+                    builder.setBufferSizeInBytes(maxOf(2 * min, perSecond / 2)).build()
+                }
                 recorder = r
                 attempts = 0
                 requestedId = 0

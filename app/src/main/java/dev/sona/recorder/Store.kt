@@ -3,11 +3,11 @@ package dev.sona.recorder
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract as Docs
 import android.provider.MediaStore
 import android.util.AtomicFile
+import androidx.core.net.toUri
+import kotlinx.coroutines.flow.update
 import java.io.File
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.zip.ZipEntry
@@ -18,11 +18,12 @@ object Store {
     private fun root(ctx:Context)=File(ctx.filesDir,"takes").apply{ mkdirs() }
     private fun folder(ctx:Context,id:String)=File(root(ctx),id).apply{ mkdirs() }
     private fun meta(ctx:Context,id:String)=File(folder(ctx,id),"take.json")
-    fun raw(ctx:Context,id:String)=File(folder(ctx,id),"capture.f32")
-    private fun journal(ctx:Context,id:String)=File(folder(ctx,id),"pending.json")
+    private fun capture(ctx: Context, id: String) = CaptureFiles(folder(ctx,id))
+    fun raw(ctx: Context, id: String) = capture(ctx, id).raw
+    fun openCapture(ctx: Context, t: Take) = capture(ctx, t.id).open(t)
     fun newTake(c:Config):Take {
         val now=Date()
-        return Take(SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.US).format(now),
+        return Take(SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.US).format(now) + "_" + kotlin.random.Random.nextInt(100000,1000000),
             SimpleDateFormat("d MMMM · HH:mm:ss", Locale.forLanguageTag("ru")).format(now), c)
     }
     private fun write(path:File,t:Take) {
@@ -36,134 +37,82 @@ object Store {
             throw e
         }
     }
-    fun checkpoint(ctx:Context,t:Take)=write(journal(ctx,t.id),t)
+    fun checkpoint(ctx:Context,t:Take)=write(capture(ctx,t.id).journal,t)
     private fun parse(file:File)=runCatching {
         Take.parse(JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8)))
     }.getOrNull()
     fun list(ctx:Context):List<Take> = root(ctx).listFiles().orEmpty().filter{it.isDirectory}
-        .mapNotNull{parse(File(it,"take.json"))}.sortedByDescending{it.created}
-    private fun local(ctx:Context,t:Take)=File(folder(ctx,t.id),t.basename+"."+t.ext)
-    fun original(ctx:Context,t:Take):Uri = if(local(ctx,t).isFile) Uri.fromFile(local(ctx,t)) else Uri.parse(t.media)
+        .mapNotNull { dir -> parse(File(dir,"take.json"))?.takeIf { it.id == dir.name } }.sortedByDescending{it.created}
+    private fun local(ctx:Context,t:Take)=capture(ctx,t.id).audio(t)
+    fun original(ctx:Context,t:Take):Uri = if(local(ctx,t).isFile) Uri.fromFile(local(ctx,t)) else t.media.toUri()
     private fun copyOriginal(ctx:Context,t:Take,dst:File) {
         val src=original(ctx,t)
         require(src.toString().isNotBlank()){"Файл недоступен. Выбери папку ещё раз"}
         ctx.contentResolver.openInputStream(src)!!.use { input->dst.outputStream().use{input.copyTo(it,256*1024)} }
     }
-    private fun create(ctx:Context,tree:Uri,name:String,mime:String):Uri {
-        val parent=Docs.buildDocumentUriUsingTree(tree,Docs.getTreeDocumentId(tree))
-        return checkNotNull(Docs.createDocument(ctx.contentResolver,parent,mime,name)){"Не удалось создать файл"}
-    }
-    private fun saveSide(ctx:Context,t:Take) {
-        if(t.sidecar.isEmpty())return
-        val public=t.copy(media="",sidecar="",config=t.config.copy(folder="",deviceId=0))
-        checkNotNull(ctx.contentResolver.openOutputStream(Uri.parse(t.sidecar),"wt")).use {
-            it.write(public.json().toString().toByteArray())
+    fun update(ctx: Context, t: Take) {
+        write(meta(ctx, t.id), t)
+        Session.revision.update { it + 1 }
+        if (t.sidecar.isNotBlank()) {
+            try {
+                val saved = TakeFolder(ctx.contentResolver, t.config.folder).update(t)
+                if (saved != t) {
+                    write(meta(ctx, t.id), saved)
+                    Session.revision.update { it + 1 }
+                }
+            } catch (_: Exception) {
+                Session.status.value = "Правки сохранены в prorec. Не удалось обновить настройки в выбранной папке"
+            }
         }
     }
-    fun update(ctx:Context,t:Take){
-        write(meta(ctx,t.id),t)
-        Session.revision.value++
-        runCatching { saveSide(ctx,t) }.onFailure { Session.status.value="Правки сохранены в prorec. Нет доступа к файлу настроек" }
-    }
-    fun finish(ctx:Context,t:Take) {
-        val input=raw(ctx,t.id)
-        if(input.length()==0L) {
-            Session.status.value="Нет данных с микрофона"
+    fun finish(ctx: Context, t: Take) {
+        val files = capture(ctx, t.id)
+        val c = t.config
+        Session.status.value = "Сохраняю запись…"
+        var result = files.finish(t) { checkpoint(ctx, it) } ?: run {
+            Session.status.value = "Нет данных с микрофона"
             return
         }
-        val c=t.config
-        val frameSize=c.channels*4
-        if(input.length()%frameSize!=0L) RandomAccessFile(input,"rw").use { it.setLength(it.length()/frameSize*frameSize) }
-        var result=t.copy(frames=input.length()/frameSize)
-        checkpoint(ctx,result)
-        Session.status.value="Сохраняю запись…"
-        var note=""
-        try {
-            AudioFiles.encode(input,local(ctx,result),c.format,c.rate,c.channels)
-        }catch(e:Exception) {
-            if(c.format!="FLAC")throw e
-            result=result.copy(config=c.copy(format="WAV32"))
-            AudioFiles.encode(input,local(ctx,result),"WAV32",c.rate,c.channels)
-            note="Кодек FLAC недоступен. Сохранён WAV float"
+        val audio = files.audio(result)
+        var note = if (c.format != result.config.format) "Ошибка FLAC. Сохранён WAV float" else ""
+        write(meta(ctx, t.id), result)
+        files.cleanupAfterCommit()
+        if (c.folder.isNotEmpty()) {
+            try {
+                Session.status.value = "Копирую в выбранную папку…"
+                val copied = TakeFolder(ctx.contentResolver, c.folder).save(result, audio)
+                write(meta(ctx, t.id), copied)
+                if (parse(meta(ctx, t.id)) == copied) {
+                    audio.delete()
+                    result = copied
+                } else error("Не удалось записать путь")
+            } catch (_: Exception) {
+                note = "Не удалось проверить копию в папке. Оригинал сохранён в prorec"
+            }
         }
-        val audio=local(ctx,result)
-        check(audio.length()>40)
-        write(meta(ctx,t.id),result)
-        journal(ctx,t.id).delete()
-        input.delete()
-        if(c.folder.isNotEmpty()){
-            runCatching {
-                val tree=Uri.parse(c.folder)
-                val uri=create(ctx,tree,audio.name,if(result.ext=="wav")"audio/x-wav" else "audio/flac")
-                val cr=ctx.contentResolver
-                cr.openOutputStream(uri,"w")!!.use { out->audio.inputStream().use{it.copyTo(out,256*1024)} }
-                val size=cr.openFileDescriptor(uri,"r")?.use { it.statSize } ?: -1L
-                if(size>=0)check(size==audio.length())
-                else cr.openInputStream(uri)!!.use { stream->
-                    val buffer=ByteArray(256*1024)
-                    var count=0L
-                    while(count<=audio.length()){
-                        val read=stream.read(buffer)
-                        if(read<0)break
-                        count+=read
-                    }
-                    check(count==audio.length())
-                }
-                val side=create(ctx,tree,t.sideName,"application/json")
-                val copied=result.copy(media=uri.toString(),sidecar=side.toString())
-                saveSide(ctx,copied)
-                val restored=readSide(ctx,side)
-                check(restored.id==copied.id && restored.frames==copied.frames)
-                write(meta(ctx,t.id),copied)
-                audio.delete()
-                result=copied
-            }.onFailure { note="Папка недоступна. Запись сохранена в prorec" }
-        }
-        Session.revision.value++
+        Session.revision.update { it + 1 }
         Session.status.value=note.ifBlank{"Сохранено · "+formats[result.config.format]}
     }
-    fun recover(ctx:Context) {
-        if(Session.live.value!=null)return
-        for(dir in root(ctx).listFiles().orEmpty()){
-            val pending=File(dir,"pending.json")
-            if(!pending.isFile||File(dir,"take.json").isFile)continue
-            val t=parse(pending)?:continue
-            if(!raw(ctx,t.id).isFile)continue
-            runCatching { finish(ctx,t.copy(title=t.title+" · восстановлено")) }
-                .onFailure{Session.status.value="Дубль сохранён частично. Освободи место и открой prorec снова"}
-        }
-    }
-    private fun readSide(ctx:Context,uri:Uri):Take{
-        val bytes=ctx.contentResolver.openInputStream(uri)!!.use { stream->
-            val out=java.io.ByteArrayOutputStream()
-            val buffer=ByteArray(8192)
-            while(true){val len=stream.read(buffer); if(len<0)break;require(out.size()+len<=8_000_000);out.write(buffer,0,len)}
-            out.toByteArray()
-        }
-        return Take.parse(JSONObject(bytes.toString(Charsets.UTF_8)))
-    }
-    fun importFolder(ctx:Context,path:String):Int{
-        val tree=Uri.parse(path)
-        val children=Docs.buildChildDocumentsUriUsingTree(tree,Docs.getTreeDocumentId(tree))
-        val files=mutableMapOf<String,Uri>()
-        ctx.contentResolver.query(children,arrayOf(Docs.Document.COLUMN_DISPLAY_NAME,Docs.Document.COLUMN_DOCUMENT_ID),null,null,null)?.use { cursor->
-            while(cursor.moveToNext()){
-                val name=cursor.getString(0)?:continue
-                if(name.startsWith("SONA_") || name.startsWith("prorec_"))files[name]=Docs.buildDocumentUriUsingTree(tree,cursor.getString(1))
+    fun recover(ctx: Context) {
+        if (Session.live.value != null) return
+        var failed = false
+        for (dir in root(ctx).listFiles().orEmpty()) {
+            if (!dir.isDirectory) continue
+            try {
+                CaptureFiles(dir).recover(::parse) { finish(ctx, it) }
+            } catch (_: Exception) {
+                failed = true
             }
         }
-        var n=0
-        files.filterKeys{it.endsWith(".sona.json") || it.endsWith(".prorec.json")}.forEach { (name,side)->
-            runCatching {
-                val t=readSide(ctx,side)
-                val media=files[t.basename+"."+t.ext]?:return@runCatching
-                if(name!=t.sideName || meta(ctx,t.id).isFile)return@runCatching
-                write(meta(ctx,t.id),t.copy(config=t.config.copy(folder=path),media=media.toString(),sidecar=side.toString()))
-                n++
-            }
-        }
-        Session.revision.value++
-        return n
+        if (failed) Session.status.value = "Не все дубли удалось восстановить. Черновики сохранены в prorec"
+    }
+    fun importFolder(ctx: Context, path: String): Int {
+        val count = TakeFolder(ctx.contentResolver, path).scan(
+            existing = { id -> parse(File(root(ctx), "$id/take.json")) },
+            add = { t -> write(meta(ctx,t.id), t) }
+        )
+        Session.revision.update { it + 1 }
+        return count
     }
     private fun render(ctx:Context,t:Take,file:File,format:String) {
         val config=t.config

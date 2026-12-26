@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
@@ -99,8 +100,11 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     val status by Session.status.collectAsState()
     val revision by Session.revision.collectAsState()
     var page by rememberSaveable { mutableStateOf("rec") }
-    var modal by remember { mutableStateOf("") }
-    var markAt by remember { mutableLongStateOf(0L) }
+    // Restoring an editor is useful. Restoring a microphone request requires another tap.
+    var modal by rememberSaveable(stateSaver=Saver<String, String>(
+        save={ if(it=="test") "" else it }, restore={ it }
+    )) { mutableStateOf("") }
+    var markAt by rememberSaveable { mutableLongStateOf(0L) }
     var chosen by rememberSaveable{mutableStateOf("")}
     var takes by remember { mutableStateOf(emptyList<Take>()) }
     LaunchedEffect(revision){ takes=withContext(Dispatchers.IO){Store.list(context)} }
@@ -141,7 +145,7 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
         else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,{ target->
             if(starting)return@Recorder
             when(target){
-                "mark"->{markAt=Session.live.value?.take?.frames?:0L; modal="mark"}
+                "mark"->{markAt=Session.latestFrame; modal="mark"}
                 "start","test"->begin(target)
                 "library"->page="library"
                 "recent"->{chosen=takes.firstOrNull()?.id?:"";page="library"}

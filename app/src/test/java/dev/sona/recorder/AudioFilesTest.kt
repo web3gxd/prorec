@@ -1,6 +1,7 @@
 package dev.sona.recorder
 
 import java.io.File
+import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import javax.xml.parsers.DocumentBuilderFactory
@@ -29,6 +30,11 @@ class AudioFilesTest {
                     processed += n
                 }
                 assertEquals(samples.size, processed)
+                val frames = (samples.size / channels).toLong()
+                assertTrue(AudioFiles.verify(target, "WAV$bits", 48000, channels, frames))
+                assertFalse(AudioFiles.verify(target, "WAV$bits", 44100, channels, frames))
+                assertFalse(AudioFiles.verify(target, "WAV$bits", 48000, channels, frames + 1))
+                assertFalse(AudioFiles.verify(target, "WAV$bits", 48000, 3 - channels, frames))
                 val wav = ByteBuffer.wrap(target.readBytes()).order(LITTLE_ENDIAN)
                 assertEquals(0, wav.capacity() % 2)
                 assertEquals(wav.capacity() - 8, wav.getInt(4))
@@ -49,6 +55,74 @@ class AudioFilesTest {
             AudioFiles.decode(target, decoded)
             assertArrayEquals(source.readBytes(), decoded.readBytes())
         }
+    }
+
+    @Test fun directCaptureCrossesRiffLimitWithoutMovingTheSamples() {
+        val lastRiff = (0xffffffffL - 86) / 8
+        for (frames in listOf(0L, lastRiff, lastRiff + 1, 1L shl 29, (1L shl 32) + 1)) {
+            val bytes = AudioFiles.waveCaptureHeader(96000, 2, frames)
+            assertEquals(94, bytes.size)
+            val header = ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN)
+            val rf64 = frames > lastRiff
+            assertEquals(if (rf64) "RF64" else "RIFF", String(bytes, 0, 4))
+            assertEquals(if (rf64) "ds64" else "JUNK", String(bytes, 12, 4))
+            assertEquals("data", String(bytes, 86, 4))
+            if (rf64) {
+                assertEquals(-1, header.getInt(4))
+                assertEquals(-1, header.getInt(90))
+                assertEquals(frames * 8 + 86, header.getLong(20))
+                assertEquals(frames * 8, header.getLong(28))
+                assertEquals(frames, header.getLong(36))
+            } else {
+                assertEquals(frames * 8 + 86, header.getInt(4).toLong() and 0xffffffffL)
+                assertEquals(frames * 8, header.getInt(90).toLong() and 0xffffffffL)
+            }
+            val pipe = object : ByteArrayInputStream(bytes + byteArrayOf(42)) {
+                override fun skip(n: Long): Long = error("not seekable")
+            }
+            assertTrue(AudioFiles.matchesHeader(pipe, "WAV32", 96000, 2, frames))
+            assertEquals(42, pipe.read())
+        }
+    }
+
+    @Test fun directRiffAndRf64DecodeAndRejectTruncationOrWrongSampleCount() {
+        val audio = folder.newFile("capture.wav")
+        val raw = folder.newFile("decoded.f32")
+        val pcm = ByteBuffer.allocate(16).order(LITTLE_ENDIAN).putFloat(1.25f).putFloat(-.5f)
+            .putFloat(0f).putFloat(.125f).array()
+        for (rf64 in listOf(false, true)) {
+            val bytes = AudioFiles.waveCaptureHeader(48000, 2, 2)
+            if (rf64) {
+                ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN).apply {
+                    put("RF64".toByteArray()).putInt(-1)
+                    position(12)
+                    put("ds64".toByteArray()).putInt(28).putLong(102).putLong(16).putLong(2)
+                    putInt(90, -1)
+                }
+            }
+            audio.writeBytes(bytes + pcm)
+            assertTrue(AudioFiles.verify(audio, "WAV32", 48000, 2, 2))
+            AudioFiles.decode(audio, raw)
+            assertArrayEquals(pcm, raw.readBytes())
+            audio.writeBytes(bytes + pcm.copyOf(15))
+            assertFalse(AudioFiles.verify(audio, "WAV32", 48000, 2, 2))
+            assertThrows(IllegalArgumentException::class.java) { AudioFiles.decode(audio, raw) }
+            assertArrayEquals(pcm, raw.readBytes())
+            bytes[82] = 3 // fact frame count
+            assertFalse(AudioFiles.matchesHeader(bytes.inputStream(), "WAV32", 48000, 2, 2))
+        }
+    }
+
+    @Test fun flacHeaderPreservesAll36SampleCountBits() {
+        val frames = (1L shl 35) + 13
+        val info = (48000L shl 44) or (1L shl 41) or (23L shl 36) or frames
+        val bytes = ByteBuffer.allocate(42).putInt(0x664c6143).putInt(34)
+            .putShort(4096).putShort(4096).putLong(18, info).array()
+        assertTrue(AudioFiles.matchesHeader(bytes.inputStream(), "FLAC", 48000, 2, frames))
+        assertFalse(AudioFiles.matchesHeader(bytes.inputStream(), "FLAC", 48000, 2, 13))
+        assertFalse(AudioFiles.matchesHeader(bytes.copyOf(41).inputStream(), "FLAC", 48000, 2, frames))
+        assertFalse(AudioFiles.matchesHeader(bytes.inputStream(), "FLAC", 48000, 1, frames))
+        assertFalse(AudioFiles.matchesHeader(bytes.inputStream(), "WAV24", 48000, 2, frames))
     }
 
     @Test fun failedProcessingAndTruncatedInputLeaveDestinationIntact() {

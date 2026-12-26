@@ -13,14 +13,19 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -31,12 +36,16 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.*
 
 private val presetSymbols = listOf("soundwave", "microphone-3", "dialog", "music-note", "history")
@@ -53,7 +62,7 @@ private enum class Stage(val label: String, val note: String) {
     LEVEL("Уровень реплик", "Считает RMS блоков по 10 мс выше порога за последнюю секунду. На паузах плавно возвращает поправку к 0 дБ. Голоса в одном канале не разделяет."),
     EQ("Эквалайзер", "Три параметрические полосы. Чем выше добротность Q, тем уже полоса. Центр ограничен 48% частоты дискретизации."),
     TRIM("Цифровой уровень", "Меняет громкость в этой точке цепочки. Чувствительность микрофона не меняется."),
-    COMP("Компрессор", "Пиковый детектор связан по каналам. Общая огибающая сглаживает gain reduction с заданными атакой и восстановлением. Makeup применяется после компрессии."),
+    COMP("Компрессор", "Пики в любом канале снижают уровень обоих каналов. Атака и восстановление задают скорость изменения уровня. Компенсация усиливает или ослабляет сигнал после сжатия."),
     LIMIT("Лимитер", "Ограничивает пики отдельных отсчётов без задержки. Межсэмпловые пики могут превышать потолок. Перегруз на входе необратим."),
     DRY("Обход обработки", "Усиление приложения 0 дБ. Фильтры и динамика выключены, индикация пиков работает. Системная обработка зависит от устройства и входа.")
 }
@@ -115,14 +124,19 @@ private fun Float.signed() = (if (this > 0) "+" else "") + num()
 private fun Recipe.summary(s: Stage) = when (s) {
     Stage.HIGH -> "${cutoff.num()} Гц · 12 дБ/окт"
     Stage.LEVEL -> "${target.num()} dBFS RMS · до ±${range.num()} дБ"
-    Stage.TRIM -> "${trim.signed()} дБ · оба канала"
+    Stage.TRIM -> "${trim.signed()} дБ · все каналы"
     Stage.EQ -> bands.joinToString("  ·  ") { "${it.gain.signed()} дБ" }
     Stage.COMP -> "${threshold.num()} dBFS · ${ratio.num()}:1 · ${attack.num()} / ${release.num()} мс"
     Stage.LIMIT -> "${ceiling.num()} dBFS · пики отсчётов"
     Stage.DRY -> "0 дБ · эффекты выключены"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val recipeSaver = Saver<Recipe, String>(
+    save = { it.json().toString() },
+    restore = { runCatching { Recipe.parse(JSONObject(it)) }.getOrNull() }
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Unit, rate: Int = Session.config.value.rate) {
     val context = LocalContext.current
@@ -137,19 +151,19 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
     }
     val c = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
-    var chosen by remember { mutableStateOf(initial) }
-    var editor by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf(initial) }
-    var name by remember { mutableStateOf("") }
-    var replace by remember { mutableStateOf<Recipe?>(null) }
+    var chosen by rememberSaveable(stateSaver = recipeSaver) { mutableStateOf(initial) }
+    var editor by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable(stateSaver = recipeSaver) { mutableStateOf(initial) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var editingSaved by rememberSaveable { mutableStateOf(false) }
+    val replace = chosen.takeIf { editingSaved && it in saved }
     var delete by remember { mutableStateOf<Recipe?>(null) }
-    var expanded by remember { mutableStateOf<Stage?>(null) }
-    var seed by remember { mutableStateOf(initial) }
+    var expanded by rememberSaveable { mutableStateOf<Stage?>(null) }
+    val seed = chosen.copy(bypass = false)
     fun edit(duplicate: Boolean) {
-        seed = chosen.copy(bypass = false)
         draft = seed
-        replace = chosen.takeIf { !duplicate && it in saved }
-        name = replace?.name ?: ""
+        editingSaved = !duplicate && chosen in saved
+        name = if (editingSaved) chosen.name else ""
         editor = true
         expanded = null
     }
@@ -160,8 +174,13 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
     }
     val close = { if (editor) choose(chosen) else onDismiss() }
     val factoryIndex = factoryPresets.indexOf(chosen)
-    val existing = name.trim().isNotEmpty() &&
-        (factoryPresets + saved).any { it != replace && it.name.equals(name.trim(), ignoreCase = true) }
+    val nameError = when {
+        name.trim().length > 48 -> "В названии допустимо до 48 знаков"
+        name.isNotEmpty() && name.isBlank() -> "Введи название"
+        (factoryPresets + saved).any { it != replace && it.name.equals(name.trim(), ignoreCase = true) } ->
+            "Название уже занято"
+        else -> null
+    }
     val current = if (editor) draft else chosen
     val steps = if (current.bypass) listOf(Stage.DRY) else current.chain.map { Stage.valueOf(it.name) }
     var adding by remember { mutableStateOf(false) }
@@ -173,7 +192,8 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
         dragHandle = { Box(Modifier.padding(top = 12.dp, bottom = 6.dp).size(34.dp, 4.dp)
             .background(c.onSurfaceVariant.copy(alpha = .4f), CircleShape)) }
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val largeText = LocalDensity.current.fontScale > 1.25f
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = if (largeText) 10.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (!editor) "Обработка" else if (replace == null) "Новый пресет" else "Настройка",
                     Modifier.weight(1f).padding(start = 4.dp), style = style.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -185,11 +205,11 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(vertical = 8.dp)) {
                 if (editor) {
                     OutlinedTextField(
-                        value = name, onValueChange = { name = it.take(32) }, singleLine = true,
+                        value = name, onValueChange = { name = it }, singleLine = true,
                         label = { Text("Название пресета") }, placeholder = { Text("Например, Лекция в зале") },
-                        isError = existing, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()
+                        isError = nameError != null, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()
                     )
-                    if (existing) Text("Название уже занято", modifier = Modifier.padding(top = 4.dp), color = c.error, style = style.bodySmall)
+                    if (nameError != null) Text(nameError, modifier = Modifier.padding(top = 4.dp), color = c.error, style = style.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("На основе «${seed.name}»", Modifier.weight(1f), color = c.onSurfaceVariant, style = style.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = { draft = seed }, enabled = draft != seed) {
@@ -255,7 +275,7 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
                         Modifier.padding(horizontal = 5.dp, vertical = 10.dp), style = style.bodySmall, color = c.onSurfaceVariant)
                 }
                 if (!editor) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.fillMaxWidth()) {
                         TextButton(onClick = { edit(false) }) {
                             Glyph("pen", 18)
                             Spacer(Modifier.width(6.dp))
@@ -267,7 +287,6 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
                                 Spacer(Modifier.width(5.dp))
                                 Text("Копия")
                             }
-                            Spacer(Modifier.weight(1f))
                             IconButton(onClick = { delete = chosen }, modifier = Modifier.semantics { contentDescription = "Удалить пресет" }) {
                                 Glyph("trash-bin-trash", 21, c.error)
                             }
@@ -275,9 +294,9 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (editor) {
-                    TextButton(onClick = close) { Text("Отмена") }
+                    if (!largeText) TextButton(onClick = close) { Text("Отмена") }
                     Spacer(Modifier.weight(1f))
                     Button(
                         onClick = {
@@ -286,12 +305,14 @@ fun PresetSheet(initial: Recipe, onApply: (Recipe) -> Unit, onDismiss: () -> Uni
                             storeLibrary(if (before == null) saved + item else saved.map { if (it == before) item else it })
                             choose(item)
                         },
-                        enabled = name.isNotBlank() && !existing && draft.chain.isNotEmpty(),
+                        enabled = name.isNotBlank() && nameError == null && draft.chain.isNotEmpty(),
                         modifier = Modifier.heightIn(min = 50.dp)
                     ) { Text("Сохранить") }
                 } else {
-                    Glyph("lock", 17, c.onSurfaceVariant)
-                    Text("Исходник цел", Modifier.padding(start = 6.dp).weight(1f), style = style.bodySmall, color = c.onSurfaceVariant)
+                    if (!largeText) {
+                        Glyph("lock", 17, c.onSurfaceVariant)
+                        Text("Исходник цел", Modifier.padding(start = 6.dp).weight(1f), style = style.bodySmall, color = c.onSurfaceVariant)
+                    } else Spacer(Modifier.weight(1f))
                     Button(onClick = { onApply(chosen) }, modifier = Modifier.heightIn(min = 52.dp)) {
                         Text("Применить", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -414,35 +435,39 @@ private fun StageControl(
                     color = c.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
                 if (stage != Stage.DRY) {
                     TransferPlot(r, stage, accent, rate)
-                    StageParams(r, stage, editor, change)
+                    StageParams(r, stage, editor, rate, change)
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recipe) -> Unit) {
+private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, rate: Int, change: (Recipe) -> Unit) {
     @Composable fun field(
         label: String, value: Float, low: Number, high: Number, unit: String, step: Float = 1f,
         log: Boolean = false, signed: Boolean = false, onChange: (Float) -> Recipe
     ) {
-        val formatted = (if (signed) value.signed() else value.num()) + (if (unit == ":1") unit else " $unit")
+        val formatted = (if (signed) value.signed() else value.num()) +
+            (if (unit.isEmpty() || unit == ":1") unit else " $unit")
         val c = MaterialTheme.colorScheme
-        var exact by remember { mutableStateOf<String?>(null) }
+        var exact by rememberSaveable { mutableStateOf(false) }
         fun apply(raw: Float) {
             val quantized = ((raw / step).roundToInt() * step).coerceIn(low.toFloat(), high.toFloat())
             change(onChange(quantized))
         }
         HorizontalDivider(color = c.surfaceContainerHighest)
-        Row(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = if (editor) 0.dp else 9.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), color = c.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+        FlowRow(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = if (editor) 0.dp else 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, Modifier.align(Alignment.CenterVertically).padding(end = 4.dp),
+                color = c.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
             if (editor) {
-                Row(Modifier.clip(CircleShape).background(c.primaryContainer)
+                Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).background(c.primaryContainer)
                     .clickable(onClickLabel = "Ввести точное значение", role = Role.Button) {
-                        exact = value.num().replace('−', '-')
-                    }.padding(horizontal = 11.dp, vertical = 7.dp),
+                        exact = true
+                    }.semantics { contentDescription = label }
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(formatted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.onPrimaryContainer)
                     Spacer(Modifier.width(6.dp))
@@ -458,28 +483,42 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recip
                 onValueChange = { position -> apply(if (log) exp(position) else position) },
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = label; stateDescription = formatted }
             )
-            exact?.let { raw ->
-                val parsed = raw.trim().replace(',', '.').replace('−', '-').toFloatOrNull()
-                    ?.takeIf { it in low.toFloat()..high.toFloat() }
-                AlertDialog(onDismissRequest = { exact = null }, title = { Text(label) },
+            if (exact) {
+                var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+                    val text = value.num().replace('−', '-')
+                    mutableStateOf(TextFieldValue(text, TextRange(0, text.length)))
+                }
+                val focus = remember { FocusRequester() }
+                val parsed = parseParameter(input.text, low.toFloat(), high.toFloat(), step)
+                fun commit() {
+                    if (parsed != null) {
+                        change(onChange(parsed))
+                        exact = false
+                    }
+                }
+                AlertDialog(onDismissRequest = { exact = false }, title = { Text(label) },
                     text = {
                         OutlinedTextField(
-                            value = raw, onValueChange = { exact = it.take(12) }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = parsed == null && raw.isNotBlank(),
+                            value = input, onValueChange = { input = it }, singleLine = true,
+                            modifier = Modifier.focusRequester(focus),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commit() }),
+                            isError = parsed == null && input.text.isNotBlank(),
                             supportingText = { Text("От ${low.toFloat().num()} до ${high.toFloat().num()} $unit · шаг ${step.num()}") },
                             trailingIcon = if (low.toFloat() < 0f) {
-                                { TextButton(onClick = { exact = if (raw.startsWith("-")) raw.drop(1) else "-$raw" }) { Text("±") } }
+                                { TextButton(onClick = {
+                                    val raw = input.text.trim().replace('−', '-').removePrefix("+")
+                                    val changed = if (raw.startsWith("-")) raw.drop(1) else "-$raw"
+                                    input = TextFieldValue(changed, TextRange(changed.length))
+                                }, modifier = Modifier.semantics { contentDescription = "Изменить знак" }) { Text("±") } }
                             } else null
                         )
+                        LaunchedEffect(Unit) { focus.requestFocus() }
                     },
                     confirmButton = {
-                        TextButton(enabled = parsed != null, onClick = {
-                            if (parsed != null) apply(parsed)
-                            exact = null
-                        }) { Text("Готово") }
+                        TextButton(enabled = parsed != null, onClick = { commit() }) { Text("Готово") }
                     },
-                    dismissButton = { TextButton(onClick = { exact = null }) { Text("Отмена") } }
+                    dismissButton = { TextButton(onClick = { exact = false }) { Text("Отмена") } }
                 )
             }
         }
@@ -487,8 +526,8 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recip
     when (stage) {
         Stage.HIGH -> field("Частота среза", r.cutoff, 20, 300, "Гц", log = true) { r.copy(cutoff = it) }
         Stage.LEVEL -> {
-            field("Цель RMS", r.target, -36, -12, "dBFS", .5f) { r.copy(target = it) }
-            field("Предел поправки ±", r.range, 1, 12, "дБ", .5f) { r.copy(range = it) }
+            field("Целевой уровень RMS", r.target, -36, -12, "dBFS", .5f) { r.copy(target = it) }
+            field("Предел коррекции ±", r.range, 1, 12, "дБ", .5f) { r.copy(range = it) }
             field("Порог активности", r.gate, -72, -30, "dBFS") { r.copy(gate = it) }
         }
         Stage.TRIM -> field("Поправка", r.trim, -24, 18, "дБ", .5f, signed = true) { r.copy(trim = it) }
@@ -506,7 +545,7 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recip
             field("Восстановление", r.recovery, 20, 800, "мс", 5f, log = true) { r.copy(recovery = it) }
         }
         Stage.EQ -> {
-            var selectedBand by remember { mutableIntStateOf(0) }
+            var selectedBand by rememberSaveable { mutableIntStateOf(0) }
             if (editor) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -518,14 +557,17 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recip
             }
             for (i in r.bands.indices) {
                 val band = r.bands[i]
+                val actual = effectiveHz(band.hz, rate).toFloat()
                 if (editor && selectedBand == i) {
                     fun update(b: Band) = r.copy(bands = r.bands.toMutableList().apply { set(i, b) })
                     field("Частота", band.hz, 20, 20000, "Гц", log = true) { update(band.copy(hz = it)) }
+                    if (actual < band.hz) Text("Для записи $rate Гц центр ограничен до ${actual.num()} Гц.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     field("Усиление", band.gain, -18, 18, "дБ", .5f, signed = true) { update(band.copy(gain = it)) }
                     field("Добротность Q", band.q, .2f, 12, "", .1f) { update(band.copy(q = it)) }
                 } else if (!editor) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHighest)
-                    Text("${band.hz.num()} Гц  ·  ${band.gain.signed()} дБ  ·  Q ${band.q.num()}",
+                    Text("${actual.num()} Гц  ·  ${band.gain.signed()} дБ  ·  Q ${band.q.num()}",
                         modifier = Modifier.padding(vertical = 8.dp), fontSize = 13.sp)
                 }
             }
@@ -534,13 +576,16 @@ private fun StageParams(r: Recipe, stage: Stage, editor: Boolean, change: (Recip
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) {
     val c = MaterialTheme.colorScheme
     val isEq = stage == Stage.EQ
     val frequency = isEq || stage == Stage.HIGH
-    val low = if (isEq) -24.0 else if (frequency) -36.0 else -72.0
-    val high = if (isEq) 24.0 else if (frequency) 6.0 else 12.0
+    val upperHz = effectiveHz(20000f, nyquistRate)
+    val span = max(24.0, r.bands.sumOf { abs(it.gain.toDouble()) })
+    val low = if (isEq) -span else if (frequency) -36.0 else -72.0
+    val high = if (isEq) span else if (frequency) 6.0 else 12.0
     val filters = remember(r, stage, nyquistRate) {
         when (stage) {
             Stage.HIGH -> listOf(Biquad(nyquistRate, 1, r.cutoff, .70710678f))
@@ -551,7 +596,7 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
     fun transfer(input: Double) = when (stage) {
         Stage.HIGH, Stage.EQ -> filters.sumOf { it.responseDb(input / nyquistRate) }
         Stage.COMP -> input + r.compressionDb(input) + r.makeup
-        Stage.LEVEL -> input + if (input < r.gate) 0.0 else
+        Stage.LEVEL -> input + if (input <= r.gate) 0.0 else
             (r.target - input).coerceIn(-r.range.toDouble(), r.range.toDouble())
         Stage.TRIM -> input + r.trim
         Stage.LIMIT -> min(input, r.ceiling.toDouble())
@@ -560,7 +605,7 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
     val corner = RoundedCornerShape(16.dp)
     val caption = if (frequency) "АЧХ · $nyquistRate Гц · дБ" else "Вход → выход · dBFS"
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).background(c.surfaceContainerLow, corner).padding(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(caption, fontSize = 11.sp, color = c.onSurfaceVariant)
             Text("${low.toFloat().num()} … ${high.toFloat().signed()}", fontSize = 11.sp, color = c.onSurfaceVariant)
         }
@@ -570,7 +615,7 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
             val height = size.height
             val grid = c.outline.copy(alpha = .18f)
             fun y(v: Double) = (height * ((high - v) / (high - low)).coerceIn(0.0, 1.0)).toFloat()
-            fun x(v: Double) = (width * if (frequency) log10(v / 20) / 3 else (v - low) / (high - low)).toFloat()
+            fun x(v: Double) = (width * if (frequency) ln(v / 20) / ln(upperHz / 20) else (v - low) / (high - low)).toFloat()
             for (i in 0..4) {
                 val gy = height * i / 4
                 drawLine(grid, Offset(0f, gy), Offset(width, gy))
@@ -584,7 +629,7 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
             val path = Path()
             for (i in 0..300) {
                 val t = i / 300.0
-                val value = if (frequency) 20 * 1000.0.pow(t) else low + t * (high - low)
+                val value = if (frequency) 20 * (upperHz / 20).pow(t) else low + t * (high - low)
                 val gy = y(transfer(value))
                 if (i == 0) path.moveTo(0f, gy) else path.lineTo(width * i / 300, gy)
             }
@@ -595,7 +640,7 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
                 drawCircle(ink, 3.6.dp.toPx(), point)
             }
             when (stage) {
-                Stage.EQ -> r.bands.forEach { dot(it.hz.toDouble()) }
+                Stage.EQ -> r.bands.forEach { dot(effectiveHz(it.hz, nyquistRate)) }
                 Stage.HIGH -> dot(r.cutoff.toDouble())
                 Stage.COMP -> dot(r.threshold.toDouble())
                 Stage.LEVEL -> dot(r.target.toDouble())
@@ -604,8 +649,13 @@ private fun TransferPlot(r: Recipe, stage: Stage, ink: Color, nyquistRate: Int) 
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val labels = if (frequency) listOf("20 Гц", "200", "2к", "20 кГц")
-                else listOf("−72", "−44", "−16", "+12")
+            val compact = LocalDensity.current.fontScale > 1.25f
+            val labels = when {
+                frequency && (compact || upperHz < 20000) -> listOf("20 Гц", "${upperHz.roundToInt()} Гц")
+                frequency -> listOf("20 Гц", "200", "2к", "20 кГц")
+                compact -> listOf("−72", "+12")
+                else -> listOf("−72", "−44", "−16", "+12")
+            }
             labels.forEach { Text(it, color = c.onSurfaceVariant, fontSize = 11.sp) }
         }
     }

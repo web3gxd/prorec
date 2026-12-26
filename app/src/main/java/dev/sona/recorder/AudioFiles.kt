@@ -3,8 +3,10 @@ package dev.sona.recorder
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -92,23 +94,120 @@ object AudioFiles {
                         if ((frames * channels * (bits / 8)) % 2 != 0L) out.write(0)
                     }
                 }
+                check(remaining == 0L && raw.length() == bytes) { "Размер исходника изменился при экспорте" }
             }
-            if (format == "FLAC") finishFlac(temp, rate, channels, frames)
+            if (format == "FLAC") finishFlac(temp, frames)
+            check(verify(temp, format, rate, channels, frames)) { "Кодер не сохранил запись полностью" }
+        }
+    }
+
+    /** Reads only the container header, leaving ownership of the stream with the caller. */
+    fun matchesHeader(input: InputStream, format: String, rate: Int, channels: Int, frames: Long): Boolean =
+        try {
+            readHeader(DataInputStream(input)).matches(format, rate, channels, frames)
+        } catch (_: Exception) { false }
+
+    fun verify(file: File, format: String, rate: Int, channels: Int, frames: Long): Boolean =
+        try {
+            val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }
+            frames > 0 && header.matches(format, rate, channels, frames) &&
+                if (format == "FLAC") streamFlac(file, null) else file.length() == header.fileBytes
+        } catch (_: Exception) { false }
+
+    fun openPcm(file: File, format: String, rate: Int, channels: Int, frames: Long): PcmReader =
+        PcmReader(file, format, rate, channels, frames)
+
+    /** Single-owner PCM stream. Positions are frames, but read() returns interleaved sample counts. */
+    class PcmReader internal constructor(
+        file: File, format: String, rate: Int, private val channels: Int, private val frames: Long
+    ) : Closeable {
+        private val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }
+        private val bytes = ByteBuffer.allocate(BLOCK * header.width).order(LITTLE_ENDIAN)
+        private val wav: RandomAccessFile?
+        private var flac = 0L
+        private var position = 0L
+        private var closed = false
+
+        init {
+            require(frames > 0 && header.matches(format, rate, channels, frames)) {
+                "Формат исходника не совпадает с метаданными"
+            }
+            if (format == "FLAC") {
+                wav = null
+                try {
+                    System.loadLibrary("sona_flac")
+                    flac = openFlac(file.absolutePath, rate, channels, frames)
+                } catch (e: UnsatisfiedLinkError) {
+                    throw IllegalStateException("Декодер FLAC недоступен", e)
+                }
+                check(flac != 0L) { "Не удалось открыть FLAC" }
+            } else {
+                wav = RandomAccessFile(file, "r")
+                try {
+                    require(wav.length() == header.fileBytes) { "Неполный WAV" }
+                    seek(0)
+                } catch (e: Exception) {
+                    wav.close()
+                    throw e
+                }
+            }
+        }
+
+        fun seek(frame: Long) {
+            check(!closed)
+            require(frame in 0..frames)
+            if (wav != null) {
+                wav.seek(header.dataOffset + frame * channels * header.width)
+            } else if (frame < frames) {
+                check(seekFlac(flac, frame)) { "Не удалось перейти к позиции FLAC" }
+            }
+            position = frame
+        }
+
+        fun read(out: FloatArray): Int {
+            check(!closed)
+            require(out.size >= channels)
+            if (position == frames) return 0
+            val n = minOf(frames - position, (out.size / channels).toLong()).toInt() * channels
+            if (wav != null) {
+                var at = 0
+                while (at < n) {
+                    val count = minOf(n - at, BLOCK)
+                    wav.readFully(bytes.array(), 0, count * header.width)
+                    bytes.clear()
+                    for (i in at until at + count) {
+                        val v = if (header.width == 4) bytes.float else integerSample(bytes, header.width)
+                        require(v.isFinite()) { "Повреждённый отсчёт WAV" }
+                        out[i] = v
+                    }
+                    at += count
+                }
+            } else {
+                check(readFlac(flac, out, n)) { "Повреждённый блок FLAC" }
+            }
+            position += n / channels
+            return n
+        }
+
+        override fun close() {
+            if (closed) return
+            closed = true
+            if (wav != null) wav.close() else closeFlac(flac)
         }
     }
 
     fun decode(file: File, raw: File) {
         writeSafe(file, raw) { temp ->
-            RandomAccessFile(file, "r").use { input ->
-                when (val type = input.readInt()) {
-                    0x52494646, 0x52463634 -> temp.outputStream().buffered().use { decodeWav(input, it) }
-                    0x664c6143 -> {
-                        // Pixel's platform FLAC decoder can lose the final block or fail on 24-bit recordings.
-                        System.loadLibrary("sona_flac")
-                        check(decodeFlac(file.absolutePath, temp.absolutePath)) { "FLAC декодирован не полностью" }
-                    }
-                    else -> error("Неизвестный заголовок аудиофайла: $type")
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                val header = readHeader(input)
+                require(header.frames > 0)
+                if (header.format == "FLAC") {
+                    check(streamFlac(file, temp)) { "FLAC декодирован не полностью" }
+                } else {
+                    require(file.length() == header.fileBytes) { "Неполный WAV" }
+                    temp.outputStream().buffered().use { decodeWav(input, it, header) }
                 }
+                check(temp.length() == header.frames * header.channels * 4L) { "Аудио декодировано не полностью" }
             }
         }
     }
@@ -119,6 +218,7 @@ object AudioFiles {
         try {
             write(temp)
             check(temp.length() > 0) { "Не удалось сохранить ${dest.name}" }
+            RandomAccessFile(temp, "rw").use { it.fd.sync() }
             Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } finally {
             temp.delete()
@@ -128,20 +228,29 @@ object AudioFiles {
     private fun quantize(sample: Float, scale: Int) =
         (sample * scale).roundToInt().coerceIn(-scale, scale - 1)
 
-    private fun wavHeader(rate: Int, channels: Int, bits: Int, frames: Long): ByteArray {
+    /** Exactly 94 bytes, so an in-progress RIFF recording can become RF64 in place. */
+    fun waveCaptureHeader(rate: Int, channels: Int, frames: Long): ByteArray {
+        require(rate in 8000..384000 && channels in 1..2 && frames in 0..(Long.MAX_VALUE - 94) / (4 * channels))
+        return wavHeader(rate, channels, 32, frames, reserve = true)
+    }
+
+    private fun wavHeader(rate: Int, channels: Int, bits: Int, frames: Long, reserve: Boolean = false): ByteArray {
         val align = channels * (bits / 8)
         val size = frames * align
         val float = bits == 32
         val header = if (float) 58 else 44
-        val riffSize = size + size % 2 + header - 8
-        val rf64 = riffSize > 0xffffffffL
-        val buf = ByteBuffer.allocate(header + if (rf64) 36 else 0).order(LITTLE_ENDIAN)
+        val regular = size + size % 2 + header - 8
+        val rf64 = regular + (if (reserve) 36 else 0) > 0xffffffffL
+        val extra = if (rf64 || reserve) 36 else 0
+        val buf = ByteBuffer.allocate(header + extra).order(LITTLE_ENDIAN)
         with(buf) {
             put((if (rf64) "RF64" else "RIFF").toByteArray())
-            putInt(if (rf64) -1 else riffSize.toInt())
+            putInt(if (rf64) -1 else (regular + extra).toInt())
             put("WAVE".toByteArray())
             if (rf64) {
-                put("ds64".toByteArray()).putInt(28).putLong(riffSize + 36).putLong(size).putLong(frames).putInt(0)
+                put("ds64".toByteArray()).putInt(28).putLong(regular + extra).putLong(size).putLong(frames).putInt(0)
+            } else if (reserve) {
+                put("JUNK".toByteArray()).putInt(28).put(ByteArray(28))
             }
             put("fmt ".toByteArray()).putInt(if (float) 18 else 16)
             putShort(if (float) 3 else 1).putShort(channels.toShort())
@@ -152,74 +261,155 @@ object AudioFiles {
         return buf.array()
     }
 
-    private fun decodeWav(input: RandomAccessFile, out: OutputStream) = with(input) {
-        seek(8)
-        require(readInt() == 0x57415645)
-        var rfSize = 0L
+    private data class Header(val format: String, val rate: Int, val channels: Int, val frames: Long,
+                              val fileBytes: Long = 0, val width: Int = 0, val dataOffset: Long = 0) {
+        fun matches(fmt: String, hz: Int, count: Int, length: Long) =
+            format == fmt && rate == hz && channels == count && frames == length
+    }
+
+    private fun readHeader(input: DataInputStream): Header = with(input) {
+        fun discard(count: Int) {
+            if (count == 0) return
+            // Some document providers return pipes where skip() cannot seek.
+            val scratch = ByteArray(minOf(count, 4096))
+            var left = count
+            while (left > 0) {
+                val n = minOf(left, scratch.size)
+                readFully(scratch, 0, n)
+                left -= n
+            }
+        }
+        val magic = readInt()
+        if (magic == 0x664c6143) { // fLaC, first metadata block must be STREAMINFO.
+            require(readInt() and 0x7fffffff == 34)
+            val minBlock = readUnsignedShort()
+            require(minBlock >= 16 && readUnsignedShort() >= minBlock)
+            discard(6)
+            val info = readLong()
+            val rate = (info ushr 44).toInt()
+            val channels = (info ushr 41 and 7).toInt() + 1
+            require(rate > 0 && channels <= 2 && (info ushr 36 and 31) + 1 == 24L)
+            readLong()
+            readLong()
+            return Header("FLAC", rate, channels, info and 0xfffffffffL)
+        }
+
+        fun u16() = java.lang.Short.reverseBytes(readShort()).toInt() and 0xffff
+        fun u32() = Integer.reverseBytes(readInt()).toLong() and 0xffffffffL
+        fun i64() = java.lang.Long.reverseBytes(readLong())
+        val rf64 = magic == 0x52463634
+        require(rf64 || magic == 0x52494646)
+        var riff = u32()
+        require(!rf64 || riff == 0xffffffffL)
+        require(readInt() == 0x57415645) // WAVE
+        var position = 12L
+        var rfSize = -1L
+        var rfFrames = -1L
+        var fact = -1L
         var bits = 0
-        while (true) {
+        var channels = 0
+        var rate = 0
+        // Bound scans on non-seekable SAF streams with malformed metadata.
+        while (position <= 1024 * 1024) {
             val id = readInt()
-            val length = Integer.reverseBytes(readInt()).toLong() and 0xffffffffL
-            val next = filePointer + length + length % 2
-            when (id) {
+            val length = u32()
+            position += 8
+            if (id == 0x64617461) { // data
+                require(bits > 0)
+                val size = if (rf64) rfSize else length
+                val align = channels * (bits / 8)
+                require(!rf64 || length == 0xffffffffL)
+                require(size in 0..(Long.MAX_VALUE - position - 1) && size % align == 0L)
+                val frames = size / align
+                require(!rf64 || frames == rfFrames)
+                require(fact == -1L || fact == minOf(frames, 0xffffffffL))
+                val fileBytes = position + size + size % 2
+                require(riff == fileBytes - 8)
+                return Header("WAV$bits", rate, channels, frames, fileBytes, bits / 8, position)
+            }
+            require(length <= 1024 * 1024 - position)
+            val used = when (id) {
                 0x64733634 -> { // ds64
-                    require(length >= 28)
-                    readLong()
-                    rfSize = java.lang.Long.reverseBytes(readLong())
+                    require(rf64 && position == 20L && length >= 28)
+                    riff = i64()
+                    rfSize = i64()
+                    rfFrames = i64()
+                    24
                 }
                 0x666d7420 -> { // fmt
-                    require(length >= 16)
-                    val tag = java.lang.Short.reverseBytes(readShort()).toInt()
-                    skipBytes(12)
-                    bits = java.lang.Short.reverseBytes(readShort()).toInt()
+                    require(length >= 16 && bits == 0)
+                    val tag = u16()
+                    channels = u16()
+                    rate = u32().toInt()
+                    val bytesPerSecond = u32()
+                    val align = u16()
+                    bits = u16()
                     require((tag == 1 && (bits == 16 || bits == 24)) || (tag == 3 && bits == 32))
+                    require(channels in 1..2 && rate in 8000..384000)
+                    require(align == channels * (bits / 8) && bytesPerSecond == rate.toLong() * align)
+                    16
                 }
-                0x64617461 -> { // data
-                    var left = if (length == 0xffffffffL) rfSize else length
-                    val width = bits / 8
-                    require(width > 0 && left in 1..(length() - filePointer) && left % width == 0L)
-                    val src = ByteBuffer.allocate(BLOCK * width).order(LITTLE_ENDIAN)
-                    val dst = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
-                    while (left > 0) {
-                        val bytes = minOf(left, src.capacity().toLong()).toInt()
-                        readFully(src.array(), 0, bytes)
-                        left -= bytes
-                        if (bits == 32) {
-                            out.write(src.array(), 0, bytes)
-                        } else {
-                            src.clear()
-                            dst.clear()
-                            repeat(bytes / width) {
-                                val low = src.short.toInt()
-                                val v = if (bits == 16) low / 32768f else
-                                    ((low and 65535) or (src.get().toInt() shl 16)) / 8388608f
-                                dst.putFloat(v)
-                            }
-                            out.write(dst.array(), 0, dst.position())
-                        }
-                    }
-                    break
+                0x66616374 -> { // fact
+                    require(length >= 4)
+                    fact = u32()
+                    4
                 }
+                else -> 0
             }
-            seek(next)
+            val padded = length + length % 2
+            discard(padded.toInt() - used)
+            position += padded
+        }
+        error("Нет блока данных WAV")
+    }
+
+    private fun integerSample(src: ByteBuffer, width: Int): Float {
+        val low = src.short.toInt()
+        return if (width == 2) low / 32768f else ((low and 65535) or (src.get().toInt() shl 16)) / 8388608f
+    }
+
+    private fun decodeWav(input: DataInputStream, out: OutputStream, header: Header) {
+        val width = header.width
+        var left = header.frames * header.channels * width
+        val src = ByteBuffer.allocate(BLOCK * width).order(LITTLE_ENDIAN)
+        val dst = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
+        while (left > 0) {
+            val bytes = minOf(left, src.capacity().toLong()).toInt()
+            input.readFully(src.array(), 0, bytes)
+            left -= bytes
+            if (width == 4) {
+                out.write(src.array(), 0, bytes)
+            } else {
+                src.clear()
+                dst.clear()
+                repeat(bytes / width) { dst.putFloat(integerSample(src, width)) }
+                out.write(dst.array(), 0, dst.position())
+            }
         }
     }
 
     // Streaming encoders cannot seek back to fill STREAMINFO's 36-bit total sample count.
-    private fun finishFlac(file: File, rate: Int, channels: Int, frames: Long) {
+    private fun finishFlac(file: File, frames: Long) {
+        require(frames < 1L shl 36)
         RandomAccessFile(file, "rw").use { f ->
-            check(f.length() > 42 && f.readInt() == 0x664c6143 && f.readInt() and 0x7fffffff == 34)
             f.seek(18)
             val info = f.readLong()
-            check((info ushr 44).toInt() == rate && (info ushr 41 and 7) + 1 == channels.toLong())
-            check((info ushr 36 and 31) + 1 == 24L) { "Кодек не поддерживает FLAC 24 бит" }
-            require(frames < 1L shl 36)
             f.seek(18)
             f.writeLong((info ushr 36 shl 36) or frames)
         }
     }
 
-    private external fun decodeFlac(input: String, output: String): Boolean
+    // A null output still decodes every PCM frame. Checking stream metadata alone can hide a lost block.
+    private fun streamFlac(input: File, output: File?): Boolean = try {
+        System.loadLibrary("sona_flac")
+        decodeFlac(input.absolutePath, output?.absolutePath)
+    } catch (_: UnsatisfiedLinkError) { false }
+
+    private external fun decodeFlac(input: String, output: String?): Boolean
+    private external fun openFlac(input: String, rate: Int, channels: Int, frames: Long): Long
+    private external fun seekFlac(handle: Long, frame: Long): Boolean
+    private external fun readFlac(handle: Long, out: FloatArray, samples: Int): Boolean
+    private external fun closeFlac(handle: Long)
 
     private fun OutputStream.writeBuffer(buffer: ByteBuffer) {
         val bytes = ByteArray(buffer.remaining())

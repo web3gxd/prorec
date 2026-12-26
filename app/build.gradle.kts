@@ -27,6 +27,7 @@ android {
     }
     buildFeatures { compose = true }
     buildTypes {
+        debug { applicationIdSuffix = ".debug" }
         release { signingConfig = signingConfigs.getByName("debug") }
     }
 }

@@ -10,6 +10,19 @@ data class Band(val hz: Float, val gain: Float = 0f, val q: Float = 1f)
 
 internal val defaultBands = listOf(Band(120f), Band(1200f), Band(6500f))
 
+// Exact entry is independent of the device locale. A pasted value must fit
+// the same grid as the slider rather than silently rounding to another value.
+internal fun parseParameter(text: String, low: Float, high: Float, step: Float): Float? {
+    val cleaned = text.trim().replace('−', '-').replace(',', '.')
+    if (cleaned.length > 32 || !cleaned.matches(Regex("[+-]?[0-9]*[.]?[0-9]+"))) return null
+    val value = cleaned.toBigDecimalOrNull() ?: return null
+    val min = low.toString().toBigDecimal()
+    if (value < min || value > high.toString().toBigDecimal() || step <= 0f) return null
+    return if ((value - min).remainder(step.toString().toBigDecimal()).signum() == 0) value.toFloat() else null
+}
+
+internal fun effectiveHz(hz: Float, rate: Int) = min(hz.toDouble(), rate * .48)
+
 private fun JSONObject.number(key: String, default: Float, low: Float, high: Float): Float =
     optDouble(key, default.toDouble()).toFloat().takeIf { it.isFinite() }?.coerceIn(low, high) ?: default
 
@@ -112,6 +125,18 @@ val factoryPresets: List<Recipe> = listOf(
 internal fun amplitude(db: Double): Double = exp(db * 0.11512925464970229)
 private fun db(amplitude: Double) = 20.0 * log10(max(amplitude, 1e-12))
 
+// A damaged float file can overflow on gain. Keep float headroom, but never
+// feed infinity to the next filter or multiply infinity by a zero limiter gain.
+private fun Double.sample(): Float {
+    val value = toFloat()
+    return when {
+        value.isFinite() -> value
+        value > 0 -> Float.MAX_VALUE
+        value < 0 -> -Float.MAX_VALUE
+        else -> 0f
+    }
+}
+
 /** Same static transfer curve as in the editor. Negative values reduce the level. */
 internal fun Recipe.compressionDb(inputDb: Double): Double {
     val above = inputDb - threshold
@@ -125,7 +150,7 @@ internal fun Recipe.compressionDb(inputDb: Double): Double {
 
 /** Normalized biquad. The editor plots the very same transfer function used on export. */
 internal class Biquad(rate: Int, channels: Int, hz: Float, q: Float, gain: Float? = null) {
-    private val w = 2 * PI * min(hz.toDouble() / rate, .48)
+    private val w = 2 * PI * (effectiveHz(hz, rate) / rate)
     private val alpha = sin(w) / (2 * q)
     private val a = amplitude((gain ?: 0f) / 2.0)
     private val scale = 1.0 / (1 + alpha / a)
@@ -144,7 +169,7 @@ internal class Biquad(rate: Int, channels: Int, hz: Float, q: Float, gain: Float
             val y = b0 * x + s1[c]
             s1[c] = b1 * x - a1 * y + s2[c]
             s2[c] = b2 * x - a2 * y
-            samples[i] = y.toFloat()
+            samples[i] = y.sample()
             if (++c == s1.size) c = 0
         }
     }
@@ -259,7 +284,7 @@ class Processor(private val rate: Int, private val channels: Int, private val re
                     correction
                 }
             }
-            for (p in i until end) samples[p] = (samples[p] * gain).toFloat()
+            for (p in i until end) samples[p] = (samples[p] * gain).sample()
             i = end
         }
     }
@@ -285,7 +310,7 @@ class Processor(private val rate: Int, private val channels: Int, private val re
             when (val effect = active[n]) {
                 Effect.HIGH -> highPass.process(samples, count)
                 Effect.EQ -> for (filter in eq) filter.process(samples, count)
-                Effect.TRIM -> for (i in 0 until count) samples[i] *= fixed
+                Effect.TRIM -> for (i in 0 until count) samples[i] = (samples[i].toDouble() * fixed).sample()
                 else -> dynamics(samples, count, effect)
             }
         }
@@ -295,7 +320,7 @@ class Processor(private val rate: Int, private val channels: Int, private val re
             trim += (desired - trim) * trimSpeed
             val end = min(i + channels, count)
             while (i < end) {
-                samples[i] = (samples[i] * trim).toFloat()
+                samples[i] = (samples[i] * trim).sample()
                 i++
             }
         }

@@ -1,29 +1,33 @@
 package dev.sona.recorder
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.StatFs
 import android.os.SystemClock.elapsedRealtime
-import java.io.FileOutputStream
+import android.os.SystemClock.elapsedRealtimeNanos
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
 class Capture : Service() {
-    private val commands = LinkedBlockingQueue<Intent>()
+    private val main = Handler(Looper.getMainLooper())
+    private var commands = CaptureCommands<Intent> { it.action }
+    private var session = 0L
     private var running = false
     private var latestStartId = 0
     @Volatile private var stopping = false
@@ -33,11 +37,15 @@ class Capture : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
+        if (intent != null && intent.getLongExtra("session", session) != session) {
+            if (!running) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         if (running) {
             if (intent?.action == "start") {
                 if (Session.live.value != null || stopping) Session.starting.value = false
             } else if (intent != null && !stopping) {
-                if (intent.action == "stop") stopping = true
+                if (intent.action == "stop") startSaving()
                 commands.offer(intent)
             }
         } else if (intent?.action == "start" && !Session.busy.value) {
@@ -51,10 +59,15 @@ class Capture : Service() {
                         enableVibration(false)
                     }
                 )
-                foreground(false, 0)
+                session = elapsedRealtimeNanos()
+                commands = CaptureCommands { it.action }
+                val initial = notification(false, 0)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    startForeground(61, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                } else startForeground(61, initial)
+                Session.latestFrame = 0L
                 running = true
                 Session.status.value = ""
-                commands.clear()
                 thread(name = "prorec capture") { capture(config) }
             } catch (_: RuntimeException) {
                 running = false
@@ -71,70 +84,101 @@ class Capture : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (running) startSaving()
         Session.starting.value = false
         commands.offer(Intent("stop"))
         super.onDestroy()
     }
 
-    private fun foreground(paused: Boolean, durationMs: Long, saving: Boolean = false) {
+    private fun notification(paused: Boolean, durationMs: Long, saving: Boolean = false,
+                             text: String = "", waiting: Boolean = false): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         fun action(id: String, text: String, icon: Int): Notification.Action {
-            val intent = Intent(this, Capture::class.java).setAction(id)
+            val intent = Intent(this, Capture::class.java).setAction(id).putExtra("session", session)
             return Notification.Action.Builder(Icon.createWithResource(this, icon), text,
-                PendingIntent.getService(this, 0, intent, flags)).build()
+                PendingIntent.getService(this, session.hashCode(), intent, flags)).build()
         }
+        val timer = !paused && !saving && !waiting
         val notice = Notification.Builder(this, "capture")
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(when {
                 saving -> "Сохраняю запись…"
                 paused -> "Запись на паузе"
+                waiting -> "Нет сигнала"
                 else -> "Идёт запись"
             })
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags))
-            .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(!paused && !saving)
-            .setWhen(System.currentTimeMillis() - durationMs).setUsesChronometer(!paused && !saving)
+            .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(timer)
+            .setWhen(System.currentTimeMillis() - durationMs).setUsesChronometer(timer)
+        if (text.isNotBlank()) notice.setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
         if (!saving) notice
             .addAction(action("mark", "Метка", android.R.drawable.ic_menu_add))
             .addAction(action("pause", if (paused) "Продолжить" else "Пауза",
                 if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause))
             .addAction(action("stop", "Стоп", android.R.drawable.ic_menu_save))
         if (Build.VERSION.SDK_INT >= 31) notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        startForeground(61, notice.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        return notice.build()
     }
 
-    private fun capture(config: Config) {
-        var wake: PowerManager.WakeLock? = null
-        try {
-            wake = getSystemService(PowerManager::class.java)!!.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "prorec:Capture")
-            wake.acquire()
-            val recording = Recording(config, wake)
-            var failure: String? = null
-            try {
-                recording.record()
-            } catch (e: Exception) {
-                failure = when (e) {
-                    is SecurityException -> "Проверь доступ к микрофону"
-                    is java.io.IOException -> "Ошибка записи на диск. Проверь свободное место"
-                    else -> e.message ?: "Ошибка записи"
-                }
+    private fun updateNotification(paused: Boolean, durationMs: Long, saving: Boolean = false,
+                                   text: String = "", waiting: Boolean = false) {
+        val id = session
+        main.post {
+            if (id != session || destroyed || !running || stopping != saving) return@post
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@post
+            runCatching {
+                getSystemService(NotificationManager::class.java)!!
+                    .notify(61, notification(paused, durationMs, saving, text, waiting))
             }
+        }
+    }
+
+    // Serialize only the state transition with publication. Never hold this lock for I/O.
+    private fun startSaving() {
+        synchronized(this) {
+            if (stopping) return
             stopping = true
             Session.busy.value = true
             Session.starting.value = false
             Session.live.value = null
-            if (recording.take.frames > 0) {
-                if (!destroyed) runCatching { foreground(false, 0, saving = true) }
-                if (!wake.isHeld) wake.acquire()
-                Store.finish(this, recording.take)
-            } else if (failure == null) {
-                Session.status.value = "Нет данных с микрофона"
+            Session.status.value = "Сохраняю запись…"
+        }
+        updateNotification(false, 0, saving = true)
+    }
+
+    private fun capture(config: Config) {
+        try {
+            val wake = getSystemService(PowerManager::class.java)!!
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "prorec:Capture")
+            wake.setReferenceCounted(false)
+            wake.acquire(30 * 60_000L)
+            try {
+                val recording = Recording(config, wake)
+                var failure: String? = null
+                try {
+                    recording.record()
+                } catch (e: Exception) {
+                    failure = when (e) {
+                        is SecurityException -> "Проверь доступ к микрофону"
+                        is java.io.IOException -> "Ошибка записи на диск. Проверь свободное место"
+                        else -> e.message ?: "Ошибка записи"
+                    }
+                }
+                if (recording.opened) {
+                    wake.acquire(60 * 60_000L)
+                    Store.finish(this, recording.take)
+                } else if (failure == null) {
+                    Session.status.value = "Нет данных с микрофона"
+                }
+                if (failure != null) Session.status.value = failure
+            } finally {
+                if (wake.isHeld) wake.release()
             }
-            if (failure != null) Session.status.value = failure
         } catch (e: Exception) {
             Session.status.value = "Не удалось завершить запись · " + (e.message ?: "ошибка хранения")
         } finally {
-            runCatching { if (wake?.isHeld == true) wake.release() }
-            Handler(Looper.getMainLooper()).post {
+            main.post {
                 Session.live.value = null
                 Session.starting.value = false
                 running = false
@@ -150,18 +194,19 @@ class Capture : Service() {
         private var gain = config.gain
         var take = Store.newTake(config).copy(gains = listOf(Gain(0L, gain)))
             private set
+        var opened = false
+            private set
         private val mic = Mic(this@Capture, config)
         private var processor = runCatching { Processor(rate, channels, config.recipe) }.getOrNull()
         private val samples = FloatArray(rate / 100 * channels)
         private val bytes = ByteArray(samples.size * 4)
         private val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-        private val wave = ArrayDeque<Float>(140)
-        private val overview = ArrayList<Float>(2048)
-        private var span = rate / 10L
-        private var bin = 0f
-        private var peak = 0f
-        private var out = 0f
+        private val signal = CaptureSignal(rate, channels)
+        private val clock = CaptureClock(rate)
         private var paused = false
+        private var resumeError = ""
+        private var noticeText = ""
+        private var noticePaused = false
         private var clippedUntil = 0L
         private var outputClippedUntil = 0L
         private var lastSound = 0L
@@ -172,13 +217,14 @@ class Capture : Service() {
         private var lowSpace = false
         private var lastData = 0L
 
-        private fun mark(label: String, kind: String = "auto") {
-            take = take.copy(marks = take.marks + Mark(take.frames, label, kind))
+        private fun mark(label: String, frame: Long = signal.frames) {
+            take = take.copy(marks = take.marks + Mark(frame, label, "auto"))
         }
 
         private fun reportRoute() {
             val device = mic.actual
             if (device != null && device.id != routeId) {
+                clock.reset(signal.frames)
                 routeId = device.id
                 val name = inputLabel(device)
                 if (take.input.isNotBlank()) mark("Вход · $name")
@@ -194,72 +240,71 @@ class Capture : Service() {
         private fun openInput() {
             mic.start()
             reportRoute()
+            clock.reset(signal.frames)
             lastData = elapsedRealtime()
         }
 
         private fun command(intent: Intent) {
             when (intent.action) {
                 "pause" -> {
-                    if (paused) {
-                        wake.acquire()
-                        openInput()
+                    resumeError = ""
+                    if (paused && !stopping) {
+                        try {
+                            openInput()
+                            paused = false
+                        } catch (e: RuntimeException) {
+                            mic.close()
+                            resumeError = if (e is SecurityException) "Проверь доступ к микрофону"
+                                else "Вход недоступен. Проверь микрофон и нажми «Продолжить»"
+                        }
                     } else {
                         mic.close()
-                        wake.release()
+                        paused = true
                     }
-                    paused = !paused
-                    peak = 0f
-                    out = 0f
+                    signal.clearMeters()
+                    lastSound = signal.frames
+                    silence = false
+                    clippedUntil = 0
+                    outputClippedUntil = 0
                     lostSince = 0
-                    foreground(paused, take.frames * 1000 / rate)
                 }
                 "mark" -> {
                     val kind = intent.getStringExtra("kind") ?: "note"
                     val label = intent.getStringExtra("label").orEmpty().trim()
                         .ifBlank { "Метка " + (take.marks.count { it.kind != "auto" } + 1) }
-                    val at = intent.getLongExtra("frame", take.frames).coerceIn(0L, take.frames)
+                    val at = intent.getLongExtra("frame", signal.frames).coerceIn(0L, signal.frames)
                     take = take.copy(marks = (take.marks + Mark(at, label, kind)).sortedBy { it.frame })
                 }
                 "gain" -> {
-                    val db = intent.getFloatExtra("db", gain)
-                    if (!db.isFinite() || db == gain) return
+                    val value = intent.getFloatExtra("db", gain)
+                    if (!value.isFinite()) return
+                    val db = value.coerceIn(-24f, 24f)
+                    if (db == gain) return
                     gain = db
                     val previous = take.gains
-                    val same = previous.lastOrNull()?.frame == take.frames
-                    take = take.copy(gains = (if (same) previous.dropLast(1) else previous) + Gain(take.frames, db))
+                    val same = previous.lastOrNull()?.frame == signal.frames
+                    take = take.copy(gains = (if (same) previous.dropLast(1) else previous) + Gain(signal.frames, db))
                 }
             }
         }
 
         private fun process(count: Int) {
-            var input = 0f
-            for (i in 0 until count) input = maxOf(input, abs(samples[i]))
-            peak = maxOf(peak, input)
-            val frame = take.frames
+            val frame = signal.frames
+            val input = signal.input(samples, count)
+            Session.latestFrame = signal.frames
             if (input >= .999f) {
-                if (frame >= clippedUntil) mark("Пик на входе")
+                if (frame >= clippedUntil) mark("Пик на входе", frame)
                 clippedUntil = frame + rate * 2
             }
             if (input > .00056f || mic.muted) lastSound = frame
             val quiet = frame - lastSound > 3L * rate
-            if (quiet && !silence) mark("Тишина")
+            if (quiet && !silence) mark("Тишина", frame)
             silence = quiet
-            bin = maxOf(input.coerceAtMost(1f), bin)
-            if (frame + count / channels >= (overview.size + 1) * span) {
-                overview.add(bin)
-                bin = 0f
-                if (overview.size == 2048) {
-                    for (i in 0 until 1024) overview[i] = maxOf(overview[2 * i], overview[2 * i + 1])
-                    overview.subList(1024, 2048).clear()
-                    span *= 2
-                }
-            }
             processor?.let { dsp ->
                 try {
                     dsp.process(samples, count, gain, config.protect)
-                    for (i in 0 until count) out = maxOf(out, abs(samples[i]))
-                    if (out > 1f && input < .999f) {
-                        if (frame >= outputClippedUntil) mark("Пик на выходе")
+                    if (signal.output(samples, count, input)) {
+                        if (frame >= outputClippedUntil) mark("Пик на выходе", frame)
                         outputClippedUntil = frame + rate * 2
                     }
                     val auto = dsp.autoDb
@@ -272,16 +317,15 @@ class Capture : Service() {
                     mark("Ошибка обработки · оригинал сохранён")
                 }
             }
-            take = take.copy(frames = frame + count / channels)
         }
 
         private fun publish() {
-            if (!paused) {
-                if (wave.size == 140) wave.removeFirst()
-                wave.addLast(peak.coerceIn(0f, 1f))
-            }
+            if (stopping) return
+            take = take.copy(frames = signal.frames)
             val message = when {
+                paused -> resumeError
                 lostSince != 0L -> "Нет сигнала · восстанавливаем вход"
+                mic.muted -> mic.warning
                 lowSpace -> "Заканчивается место на телефоне"
                 take.frames < clippedUntil -> "Перегруз на входе · снизь уровень на микрофоне"
                 take.frames < outputClippedUntil -> "Пик выше 0 dBFS · снизь усиление"
@@ -290,47 +334,82 @@ class Capture : Service() {
                 processor == null -> "Ошибка обработки · пишется оригинал"
                 else -> ""
             }
-            Session.live.value = Live(take, paused, peak, out, processor?.autoDb ?: 0f, gain, message, wave.toList())
-            peak = 0f
-            out = 0f
+            val live = Live(take, paused, signal.peak, signal.out, processor?.autoDb ?: 0f, gain, message, signal.wave())
+            synchronized(this@Capture) {
+                if (stopping) return
+                Session.live.value = live
+                Session.starting.value = false
+            }
+            signal.clearMeters()
+            val text = message.ifBlank { take.input }
+            if (noticePaused != paused || text != noticeText) {
+                noticePaused = paused
+                noticeText = text
+                updateNotification(paused, take.millis, text = text, waiting = lostSince != 0L)
+            }
         }
 
         private fun snapshot() {
-            take = take.copy(peaks = if (take.frames > overview.size * span) overview + bin else overview.toList())
+            take = take.copy(frames = signal.frames, peaks = signal.overview())
         }
 
         fun record() {
-            val file = Store.raw(this@Capture, take.id)
             val journal = Executors.newSingleThreadExecutor()
-            var pending: Future<*>? = null
             try {
-                check(filesDir.usableSpace > 32L * 1024 * 1024) { "Недостаточно места для записи" }
-                openInput()
+                val path = filesDir.absolutePath
+                val disk = StatFs(path)
+                check(disk.availableBytes > 32L * 1024 * 1024) { "Недостаточно места для записи" }
+                // Finish synchronous storage setup before the microphone begins filling its buffer.
                 Store.checkpoint(this@Capture, take)
-                publish()
-                Session.starting.value = false
-                FileOutputStream(file).use { output ->
+                Store.openCapture(this@Capture, take).use { output ->
+                    opened = true
+                    var pending: Future<*>? = null
                     var nextUi = 0L
-                    var nextRoute = 0L
                     var nextSave = 0L
-                    while (!destroyed) {
-                        var intent = if (paused) commands.take() else commands.poll()
-                        var saveNow = paused && intent != null
-                        while (intent != null) {
-                            if (intent.action == "stop") break
-                            if (intent.action != "gain") saveNow = true
-                            command(intent)
-                            intent = commands.poll()
-                        }
-                        if (intent?.action == "stop") break
-                        val now = elapsedRealtime()
-                        if (!paused) {
-                            if (now >= nextRoute) {
-                                mic.refresh()
-                                reportRoute()
-                                nextRoute = now + 250
+                    var nextSpace = 0L
+                    var renewAt = elapsedRealtime() + 10 * 60_000L
+                    try {
+                        if (stopping) return@use
+                        openInput()
+                        var nextRoute = elapsedRealtime() + 250
+                        publish()
+                        while (!destroyed) {
+                            var intent = if (paused) commands.take() else commands.poll()
+                            if (paused || elapsedRealtime() >= renewAt) {
+                                wake.acquire(30 * 60_000L)
+                                renewAt = elapsedRealtime() + 10 * 60_000L
                             }
-                            val n = mic.read(samples)
+                            var saveNow = paused
+                            var remaining = 32
+                            while (intent != null && intent.action != "stop") {
+                                if (intent.action != "gain") saveNow = true
+                                command(intent)
+                                intent = if (--remaining > 0 || stopping) commands.poll() else null
+                            }
+                            if (intent?.action == "stop") break
+                            if (paused) {
+                                // No active microphone here. Persist even if the previous save was in flight.
+                                publish()
+                                pending?.get()
+                                pending = null
+                                snapshot()
+                                output.fd.sync()
+                                Store.checkpoint(this@Capture, take)
+                                wake.release()
+                                continue
+                            }
+                            val n = try {
+                                if (elapsedRealtime() >= nextRoute) {
+                                    mic.refresh()
+                                    reportRoute()
+                                    nextRoute = elapsedRealtime() + 250
+                                }
+                                mic.read(samples)
+                            } catch (e: RuntimeException) {
+                                if (e is SecurityException) throw e
+                                -1
+                            }
+                            val now = elapsedRealtime()
                             if (n > 0) {
                                 check(n % channels == 0) { "Неполный аудиокадр" }
                                 if (lostSince != 0L) {
@@ -347,20 +426,34 @@ class Capture : Service() {
                                 if (lostSince == 0L) {
                                     lostSince = lastData
                                     mark("Потеря входа")
+                                    saveNow = true
+                                    publish()
                                 }
-                                publish()
                                 mic.close()
                                 check(now - lostSince < 8000) { "Микрофон недоступен. Запись остановлена" }
                                 Thread.sleep(150)
-                                runCatching { openInput() }.onFailure { if (it is SecurityException) throw it }
-                            } else Thread.sleep(3)
-                        }
-                        if (saveNow || now >= nextSave) {
-                            // The source stays on disk until even a full-size WAV fallback has finished.
-                            val free = filesDir.usableSpace - take.frames * channels * 4L
-                            lowSpace = free < 128L * 1024 * 1024
-                            check(free > 16L * 1024 * 1024) { "Запись остановлена. Заканчивается место" }
-                            if (pending?.isDone != false) {
+                                if (!stopping) runCatching { openInput() }.onFailure { if (it is SecurityException) throw it }
+                            } else {
+                                if (lostSince == 0L && signal.frames > 0) {
+                                    val gap = clock.drained(lastData, signal.frames)
+                                    if (gap > 0) {
+                                        mark("Возможный пропуск около $gap мс")
+                                        saveNow = true
+                                    }
+                                }
+                                Thread.sleep(4)
+                            }
+                            if (now >= nextSpace) {
+                                disk.restat(path)
+                                // WAV32 is finalized in place. Other formats still need a full-sized fallback.
+                                val reserve = if (config.format == "WAV32") 0L else signal.frames * channels * 4
+                                val free = disk.availableBytes - reserve
+                                lowSpace = free < 128L * 1024 * 1024
+                                check(free > 16L * 1024 * 1024) { "Запись остановлена. Заканчивается место" }
+                                nextSpace = now + 3000
+                            }
+                            if (saveNow) nextSave = 0
+                            if (now >= nextSave && pending?.isDone != false) {
                                 pending?.get()
                                 snapshot()
                                 val state = take
@@ -370,19 +463,22 @@ class Capture : Service() {
                                 }
                                 nextSave = now + 3000
                             }
+                            if (saveNow || now >= nextUi) {
+                                publish()
+                                nextUi = now + 40
+                            }
                         }
-                        if (saveNow || now >= nextUi) {
-                            publish()
-                            nextUi = now + 40
-                        }
+                    } finally {
+                        startSaving()
+                        mic.close()
+                        pending?.get()
+                        output.fd.sync()
                     }
-                    pending?.get()
-                    output.fd.sync()
                 }
             } finally {
+                startSaving()
                 mic.close()
                 journal.shutdown()
-                runCatching { pending?.get() }
                 snapshot()
             }
         }

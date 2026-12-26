@@ -69,8 +69,8 @@ import kotlin.math.*
 }
 
 @Composable fun MarkEditor(accept:(String,String)->Unit,close:()->Unit,existing:Mark?=null,remove:(()->Unit)?=null){
-    var kind by remember{mutableStateOf(existing?.kind?:"note")}
-    var label by remember{mutableStateOf(existing?.label?:"")}
+    var kind by rememberSaveable{mutableStateOf(existing?.kind?:"note")}
+    var label by rememberSaveable{mutableStateOf(existing?.label?:"")}
     Sheet(if(existing==null)"Новая метка" else "Изменить метку",close){
         OutlinedTextField(label,{label=it.take(100)},Modifier.fillMaxWidth(),placeholder={Text("Название метки")},singleLine=true,shape=RoundedCornerShape(18.dp))
         for((k,v)in types){

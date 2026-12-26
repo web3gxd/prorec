@@ -1,0 +1,159 @@
+package dev.sona.recorder
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract as Docs
+import androidx.core.net.toUri
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+
+/** SAF providers can rename a document, return a pipe, or finish a short write without throwing. */
+internal class TakeFolder(private val cr: ContentResolver, path: String) {
+    private val tree = path.toUri()
+    private val rootId = Docs.getTreeDocumentId(tree)
+    private val parent = Docs.buildDocumentUriUsingTree(tree, rootId)
+
+    private fun create(name: String, mime: String): Uri {
+        val uri = checkNotNull(Docs.createDocument(cr, parent, mime, name))
+        val actual = cr.query(uri, arrayOf(Docs.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        check(actual == name) { "Провайдер изменил имя файла" }
+        return uri
+    }
+
+    private fun read(uri: Uri): Take {
+        val bytes = checkNotNull(cr.openInputStream(uri)).use { stream ->
+            val out = ByteArrayOutputStream()
+            val block = ByteArray(8192)
+            while (true) {
+                val n = stream.read(block)
+                if (n < 0) break
+                require(n > 0 && out.size() + n <= 8_000_000)
+                out.write(block, 0, n)
+            }
+            out.toByteArray()
+        }
+        return Take.parse(JSONObject(bytes.toString(Charsets.UTF_8)))
+    }
+
+    private fun Take.portable() = copy(media = "", sidecar = "", config = config.copy(folder = "", deviceId = 0))
+
+    private fun write(uri: Uri, t: Take) {
+        val portable = t.portable()
+        val bytes = portable.json().toString().toByteArray()
+        check(bytes.size <= 8_000_000)
+        checkNotNull(cr.openOutputStream(uri, "wt")).use { it.write(bytes) }
+        check(read(uri) == portable) { "Настройки сохранены не полностью" }
+    }
+
+    private val Take.backupName get() = sideName.removeSuffix(".json") + ".previous.json"
+
+    fun update(t: Take): Take {
+        val files = documents()
+        val side = files[t.sideName] ?: if (t.sideName in files) error("Два файла настроек")
+            else create(t.sideName, "application/json")
+        val updated = t.copy(sidecar = side.toString())
+        val old = runCatching { read(side) }.getOrNull()
+        if (old != null) require(old.sameSource(t))
+        if (old == t.portable()) return updated
+        // The last valid version stays readable if the provider fails after truncating the primary.
+        val backup = if (t.backupName in files) {
+            val uri = checkNotNull(files[t.backupName])
+            require(read(uri).sameSource(t))
+            uri
+        } else {
+            require(old != null)
+            create(t.backupName, "application/json")
+        }
+        check(backup != side)
+        if (old != null) write(backup, old)
+        write(side, t)
+        runCatching { Docs.deleteDocument(cr, backup) }
+        return updated
+    }
+
+    private fun digest(input: InputStream, size: Long, out: OutputStream? = null): ByteArray {
+        val hash = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(256 * 1024)
+        var count = 0L
+        while (true) {
+            val n = input.read(block)
+            if (n < 0) break
+            count += n
+            check(n > 0 && count <= size)
+            hash.update(block, 0, n)
+            out?.write(block, 0, n)
+        }
+        check(count == size)
+        return hash.digest()
+    }
+
+    fun save(t: Take, file: File): Take {
+        val uri = create(file.name, if (t.ext == "wav") "audio/x-wav" else "audio/flac")
+        val size = file.length()
+        val source = checkNotNull(cr.openOutputStream(uri, "w")).use { output ->
+            file.inputStream().use { digest(it, size, output) }
+        }
+        Session.status.value = "Проверяю копию в выбранной папке…"
+        val target = checkNotNull(cr.openInputStream(uri)).use { digest(it, size) }
+        check(source.contentEquals(target)) { "Копия не совпадает с исходником" }
+        val side = create(t.sideName, "application/json")
+        check(side != uri)
+        write(side, t)
+        return t.copy(media = uri.toString(), sidecar = side.toString())
+    }
+
+    private fun Take.sameSource(other: Take) =
+        id == other.id && created == other.created && frames == other.frames &&
+            config.rate == other.config.rate && config.channels == other.config.channels &&
+            config.format == other.config.format && basename == other.basename
+
+    private fun available(uri: Uri, t: Take) = try {
+        t.frames > 0L && cr.openInputStream(uri)?.buffered()?.use {
+            AudioFiles.matchesHeader(it, t.config.format, t.config.rate, t.config.channels, t.frames)
+        } == true
+    } catch (_: Exception) { false }
+
+    private fun documents(): Map<String, Uri?> {
+        val children = Docs.buildChildDocumentsUriUsingTree(tree, rootId)
+        val columns = arrayOf(Docs.Document.COLUMN_DISPLAY_NAME, Docs.Document.COLUMN_DOCUMENT_ID)
+        val files = mutableMapOf<String, Uri?>()
+        checkNotNull(cr.query(children, columns, null, null, null)).use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(0) ?: continue
+                if (!name.startsWith("SONA_") && !name.startsWith("prorec_")) continue
+                files[name] = if (name in files) null else Docs.buildDocumentUriUsingTree(tree, cursor.getString(1))
+            }
+        }
+        return files
+    }
+
+    /** Re-link only missing originals. Re-selecting a folder must never overwrite edits. */
+    fun scan(existing: (String) -> Take?, add: (Take) -> Unit): Int {
+        val files = documents()
+        var count = 0
+        val seen = mutableSetOf<String>()
+        val sidecars = files.keys.filter { it.endsWith(".json") }.sortedBy { it.endsWith(".previous.json") }
+        for (name in sidecars) {
+            val side = files[name] ?: continue
+            val t = try { read(side) } catch (_: Exception) { continue }
+            if (t.id in seen || (name != t.sideName && name != t.backupName)) continue
+            val media = files[t.basename + "." + t.ext] ?: continue
+            val old = existing(t.id)
+            if (old != null && (!old.sameSource(t) || old.media.isBlank() ||
+                    old.media == media.toString() || available(old.media.toUri(), old))) continue
+            if (!available(media, t)) continue
+            val current = old ?: t.portable()
+            add(current.copy(config = current.config.copy(folder = tree.toString()),
+                media = media.toString(), sidecar = side.toString()))
+            seen += t.id
+            count++
+        }
+        return count
+    }
+}

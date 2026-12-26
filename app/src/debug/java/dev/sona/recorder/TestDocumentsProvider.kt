@@ -11,7 +11,7 @@ import java.io.FileNotFoundException
 
 class TestDocumentsProvider : DocumentsProvider() {
     private val tree = Regex("sona-saf-[a-f0-9-]{36}")
-    private val name = Regex("(SONA|prorec)_[0-9_]{10,30}\\.(wav|flac|(sona|prorec)\\.json)")
+    private val name = Regex("(SONA|prorec)_[0-9_]{10,30}\\.(wav|flac|(sona|prorec)(\\.previous)?\\.json)")
     override fun onCreate() = true
 
     // Nothing to browse in the system picker, even on a debug build.
@@ -39,7 +39,20 @@ class TestDocumentsProvider : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val target = file(documentId)
         if (!target.isFile) throw FileNotFoundException()
+        if (mode.contains('w') && target.name.endsWith(".prorec.json") &&
+            File(target.parentFile, "fail-after-truncate").exists()) {
+            target.writeBytes(byteArrayOf())
+            throw FileNotFoundException("Simulated interruption")
+        }
+        if (mode == "r" && target.extension == "wav" && File(target.parentFile, "corrupt-wave").exists()) {
+            java.io.RandomAccessFile(target, "rw").use { it.writeByte(0) }
+        }
         return ParcelFileDescriptor.open(target, ParcelFileDescriptor.parseMode(mode))
+    }
+
+    override fun deleteDocument(documentId: String) {
+        val target = file(documentId)
+        if (!target.isFile || !target.delete()) throw FileNotFoundException()
     }
 
     private fun rows(projection: Array<out String>?, ids: List<String>): MatrixCursor {
@@ -50,7 +63,8 @@ class TestDocumentsProvider : DocumentsProvider() {
             cursor.addRow(cursor.columnNames.map { column ->
                 when (column) {
                     Document.COLUMN_DOCUMENT_ID -> id
-                    Document.COLUMN_DISPLAY_NAME -> target.name
+                    Document.COLUMN_DISPLAY_NAME -> if (target.extension == "wav" &&
+                        File(target.parentFile, "rename-wave").exists()) "renamed.wav" else target.name
                     Document.COLUMN_SIZE -> target.length()
                     Document.COLUMN_MIME_TYPE -> when {
                         target.isDirectory -> Document.MIME_TYPE_DIR

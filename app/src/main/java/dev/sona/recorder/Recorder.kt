@@ -37,7 +37,10 @@ fun Recorder(config:Config, live:Live?, busy:Boolean, last:Take?, status:String,
     val paused=live?.paused==true
     val recording=live!=null
     val shots=live?.take?.marks.orEmpty()
-    val seconds=remember(c,recording,busy){ (ctx.filesDir.usableSpace-64L*1024*1024).coerceAtLeast(0)/(c.channels*c.rate*8) }
+    val seconds=remember(c.format,c.rate,c.channels,recording,busy) {
+        val bytesPerSample = if (c.format == "WAV32") 4 else 8
+        (ctx.filesDir.usableSpace-64L*1024*1024).coerceAtLeast(0)/(c.channels*c.rate*bytesPerSample)
+    }
     var gain by remember(recording,c.gain){mutableFloatStateOf(live?.gain?:c.gain)}
     var showMark by remember{mutableStateOf(false)}
     LaunchedEffect(shots.size,recording){

@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
+import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -11,7 +12,7 @@ class CodecTest {
     private val cache get() = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
 
     @Test fun audioRoundTrip() {
-        val work = File(cache, "codec-round-trip").apply { mkdirs() }
+        val work = Files.createTempDirectory(cache.toPath(), "codec-round-trip-").toFile()
         val raw = File(work, "input.f32")
         val decoded = File(work, "decoded.f32")
         try {
@@ -23,6 +24,7 @@ class CodecTest {
                 for (format in listOf("WAV32", "WAV24", "WAV16", "FLAC")) {
                     val file = File(work, if (format == "FLAC") "test.flac" else "test.wav")
                     AudioFiles.encode(raw, file, format, 48000, channels)
+                    assertTrue(AudioFiles.verify(file, format, 48000, channels, 17011))
                     AudioFiles.decode(file, decoded)
                     val label = "$format × $channels"
                     assertEquals(label, raw.length(), decoded.length())
@@ -38,8 +40,34 @@ class CodecTest {
                 }
             }
         } finally {
-            raw.delete()
-            decoded.delete()
+            assertTrue(work.deleteRecursively())
+        }
+    }
+
+    @Test fun flacVerificationDecodesTheFinalBlockEvenWhenStreamInfoLooksCorrect() {
+        val work = Files.createTempDirectory(cache.toPath(), "flac-truncation-").toFile()
+        try {
+            val raw = File(work, "input.f32")
+            val flac = File(work, "test.flac")
+            val decoded = File(work, "existing.f32").apply { writeText("old") }
+            val frames = 17011
+            val data = ByteBuffer.allocate(frames * 4).order(LITTLE_ENDIAN)
+            repeat(frames) { i -> data.putFloat((i % 1024 - 512) / 1024f) }
+            raw.writeBytes(data.array())
+            AudioFiles.encode(raw, flac, "FLAC", 44100, 1)
+            assertTrue(AudioFiles.verify(flac, "FLAC", 44100, 1, frames.toLong()))
+            val bytes = flac.readBytes()
+            val damaged = bytes.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+            for (bad in listOf(bytes.copyOf(42), bytes.copyOf(bytes.size - 1), damaged)) {
+                flac.writeBytes(bad)
+                assertTrue(bad.inputStream().use { AudioFiles.matchesHeader(it, "FLAC", 44100, 1, frames.toLong()) })
+                assertFalse(AudioFiles.verify(flac, "FLAC", 44100, 1, frames.toLong()))
+                assertTrue(runCatching { AudioFiles.decode(flac, decoded) }.isFailure)
+                assertEquals("old", decoded.readText())
+                assertFalse(work.list().orEmpty().any { it.endsWith(".part") })
+            }
+        } finally {
+            assertTrue(work.deleteRecursively())
         }
     }
 

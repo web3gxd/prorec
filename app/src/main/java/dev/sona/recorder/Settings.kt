@@ -156,7 +156,8 @@ private fun FormatOptions(c: Config, change: (Config) -> Unit) {
     val bytes = when (c.format) { "WAV32" -> 4; "WAV16" -> 2; else -> 3 }
     val mb = (c.rate * c.channels * bytes * 3600.0 / 1e6).roundToInt()
     val size = if (c.format == "FLAC") "До сжатия около $mb МБ/ч" else "Около $mb МБ/ч"
-    Caption("$size. Для сохранения нужно дополнительное место. Разрядность, частота и стерео на входе зависят от микрофона.")
+    val space = if (c.format == "WAV32") "Запись ведётся сразу в WAV." else "На время кодирования нужна дополнительная память."
+    Caption("$size. $space Разрядность, частота и стерео на входе зависят от микрофона.")
 }
 
 private fun folderLabel(ctx: Context, tree: Uri, checkWritable: Boolean): String {
@@ -197,7 +198,7 @@ private fun Storage(c: Config) {
                         note = "Ищем записи prorec…"
                     }
                     val count = Store.importFolder(ctx, uri.toString())
-                    note = if (count > 0) "Добавлено записей · $count" else "Папка подключена"
+                    note = if (count > 0) "Добавлено или переподключено · $count" else "Папка подключена"
                 } catch (_: Exception) {
                     note = "Нет доступа к папке. Проверь подключение или выбери другую."
                 } finally {
@@ -358,6 +359,7 @@ fun TestInput(c: Config, close: () -> Unit) {
             try {
                 measure(ctx, c) { probe = it }
             } catch (e: CancellationException) {
+                if (!probe.complete) probe = Probe("Проверка прервана", warning = "Возобнови проверку вручную.", complete = true)
                 throw e
             } catch (_: Exception) {
                 probe = Probe("Проверка прервана", warning = "Нет сигнала. Проверь микрофон и формат.", complete = true)

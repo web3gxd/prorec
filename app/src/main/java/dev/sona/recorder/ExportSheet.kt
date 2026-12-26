@@ -245,7 +245,7 @@ private fun tcMask(drop: Boolean) = VisualTransformation { original ->
 }
 
 private fun shareExport(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "dev.sona.recorder.files", file)
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = when (file.extension) {
             "zip" -> "application/zip"

@@ -5,6 +5,49 @@ import org.junit.Test
 import kotlin.math.*
 
 class DspTest {
+    @Test fun exactInputAcceptsRussianAndAsciiDecimalsWithoutRounding() {
+        fun db(text: String) = parseParameter(text, -24f, 18f, .5f)
+        assertEquals(-12.5f, db(" −12,50 ")!!, 0f)
+        assertEquals(-.5f, db("-,5")!!, 0f)
+        assertEquals(.5f, db("+0.5")!!, 0f)
+        assertEquals(-24f, db("-24")!!, 0f)
+        assertEquals(18f, db("18,0")!!, 0f)
+        for (invalid in listOf("", "−", "1,", "-0.25", "2,5.0", "1e1", "3f", "NaN", "18.5", "-24.01"))
+            assertNull(invalid, db(invalid))
+        assertEquals(.3f, parseParameter("0,3", .2f, 12f, .1f)!!, 0f)
+        assertNull(parseParameter("0,1", .2f, 12f, .1f))
+    }
+
+    @Test fun eqCenterFollowsTheRecordingRate() {
+        for (rate in listOf(8000, 16000, 32000, 44100, 48000, 192000)) {
+            val hz = effectiveHz(20000f, rate)
+            assertTrue(hz < rate / 2.0)
+            assertEquals(min(20000.0, .48 * rate), hz, 1e-8)
+            val filter = Biquad(rate, 1, 20000f, 12f, -18f)
+            assertEquals(-18.0, filter.responseDb(hz / rate), .00001)
+        }
+    }
+
+    @Test fun bypassPreservesFloatBitsEvenWithAnActiveChain() {
+        val samples = floatArrayOf(-0f, Float.fromBits(0x7fc00007), Float.NEGATIVE_INFINITY, 3f)
+        val bits = samples.map { it.toRawBits() }
+        val p = Processor(44100, 2, Recipe(bypass = true, chain = Effect.entries, trim = 18f))
+        p.process(samples, samples.size, 24f, true)
+        assertEquals(bits, samples.map { it.toRawBits() })
+        assertEquals(0f, p.autoDb, 0f)
+    }
+
+    @Test fun malformedFloatSamplesCannotPoisonLaterFrames() {
+        val samples = floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.MAX_VALUE, -Float.MAX_VALUE)
+        val p = Processor(48000, 1, Recipe(chain = listOf(Effect.TRIM, Effect.LIMIT), trim = 18f))
+        p.process(samples, samples.size, 24f, true)
+        assertTrue(samples.all { it.isFinite() && abs(it) <= .89126f })
+        val normal = FloatArray(24000) { .001f }
+        p.process(normal, normal.size, 24f, true)
+        assertTrue(normal.all { it.isFinite() })
+        assertTrue(normal.last() > .1f)
+    }
+
     @Test fun positivePcm16FullScaleTriggersProtectionAfterThreeHits() {
         val p = Processor(48000, 1, Recipe())
         val x = FloatArray(24000)
