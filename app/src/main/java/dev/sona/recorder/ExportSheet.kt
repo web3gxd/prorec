@@ -31,11 +31,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 // Only the sheet that requested an export can consume it, including after rotation.
 private data class ExportResult(val token: String, val share: File? = null, val error: String? = null)
 private val completedExport = MutableStateFlow<ExportResult?>(null)
+private data class RunningExport(
+    val token: String, val share: Boolean, val stage: String, val percent: Int = -1,
+    val cancelled: AtomicBoolean = AtomicBoolean()
+)
+private val runningExport = MutableStateFlow<RunningExport?>(null)
 
 @Composable
 fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
@@ -45,6 +52,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
     val busy by Session.busy.collectAsState()
     val status by Session.status.collectAsState()
     val result by completedExport.collectAsState()
+    val progress by runningExport.collectAsState()
     var pending by rememberSaveable(t.id, resolve) { mutableStateOf("") }
     var error by rememberSaveable(t.id, resolve) { mutableStateOf("") }
     var mix by rememberSaveable(t.id, resolve) { mutableStateOf(!resolve) }
@@ -86,15 +94,29 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         val outputFormat = format
         val auto = automatic
         Session.status.value = if (resolve) "Готовлю архив для Resolve…" else "Готовлю аудиофайл…"
+        val run = RunningExport(token, share, Session.status.value)
+        runningExport.value = run
         Session.tasks.launch(Dispatchers.IO) {
-            try {
-                val file = Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat)
-                if (!share) {
-                    Store.download(app, file)
-                    file.delete()
+            var discard: File? = null
+            val update: ExportProgress = { stage, done, total ->
+                if (run.cancelled.get()) throw CancellationException()
+                val percent = if (total > 0) ((done.toDouble() / total) * 100).toInt().coerceIn(0, 100) else -1
+                val last = runningExport.value
+                if (last?.stage != stage || last.percent != percent) {
+                    runningExport.value = run.copy(stage = stage, percent = percent)
                 }
+            }
+            try {
+                val file = Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
+                discard = file
+                update("Завершаю экспорт", 0, 0)
+                if (!share) Store.download(app, file, update)
+                if (share) discard = null
                 Session.status.value = if (share) "" else "Сохранено в «Загрузки/prorec»"
                 completedExport.value = ExportResult(token, if (share) file else null)
+            } catch (_: CancellationException) {
+                Session.status.value = "Экспорт отменён"
+                completedExport.value = ExportResult(token)
             } catch (e: Exception) {
                 val message = when (e) {
                     is SecurityException, is java.io.FileNotFoundException -> "Нет доступа к записи. Проверь папку с исходником."
@@ -105,12 +127,19 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 Session.status.value = message
                 completedExport.value = ExportResult(token, error = message)
             } finally {
+                discard?.let { it.delete(); it.parentFile?.delete() }
+                runningExport.value = null
                 Session.busy.value = false
             }
         }
     }
 
-    Sheet(if (resolve) "DaVinci Resolve" else "Экспорт аудио", close) {
+    fun dismiss() {
+        // There is no recipient picker after closing the share sheet. A download can continue.
+        progress?.takeIf { it.token == pending && it.share }?.cancelled?.set(true)
+        close()
+    }
+    Sheet(if (resolve) "DaVinci Resolve" else "Экспорт аудио", ::dismiss) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(48.dp).background(colors.primaryContainer, RoundedCornerShape(18.dp)), Alignment.Center) {
                 Glyph(if (resolve) "folder-with-files" else "soundwave-bold", 26, colors.onPrimaryContainer)
@@ -185,8 +214,22 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         }
         if (error.isNotEmpty()) Text(error, color = colors.error)
         if (busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(status.ifBlank { "Подготовка…" }, color = colors.primary)
+            val running = progress?.takeIf { it.token == pending }
+            val percent = running?.percent ?: -1
+            if (percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val label = (running?.stage ?: status.ifBlank { "Подготовка…" }) +
+                    if (percent >= 0) " · $percent%" else ""
+                Text(label, Modifier.weight(1f), color = colors.primary)
+                if (running != null) {
+                    var cancelling by remember(running.token) { mutableStateOf(false) }
+                    TextButton(onClick = {
+                        cancelling = true
+                        running.cancelled.set(true)
+                    }, enabled = !cancelling) { Text(if (cancelling) "Отмена…" else "Отменить") }
+                }
+            }
         }
         Button(onClick = { export(false) }, enabled = !busy && valid,
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {

@@ -163,7 +163,7 @@ fun Recorder(config:Config, live:Live?, busy:Boolean, last:Take?, status:String,
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().height(buttonSize+12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly){
                 if(recording){
-                    ActionTile("bookmark-bold","Метка",{command(ctx,"mark")},{action("mark")})
+                    ActionTile("bookmark-bold","Метка",{command(ctx,"mark"){putExtra("frame",Session.latestFrame)}},{action("mark")})
                 }else Spacer(Modifier.width(78.dp))
                 val corner by animateDpAsState(if(recording)28.dp else 56.dp,spring(dampingRatio=.66f,stiffness=450f),label="record")
                 Box(Modifier.size(buttonSize+10.dp).border(2.dp,Coral.copy(alpha=.65f),RoundedCornerShape(corner+4.dp)).padding(5.dp)

@@ -1,0 +1,181 @@
+package dev.sona.recorder
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder.LITTLE_ENDIAN
+import kotlin.random.Random
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class TakeStreamTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun wave(rate: Int, channels: Int, size: Int, cap: Float = .4f): Pair<File, FloatArray> {
+        val rng = Random(1977)
+        val pcm = FloatArray(size * channels) { (rng.nextFloat() - .5f) * 2 * cap }
+        val file = folder.newFile()
+        file.outputStream().use {
+            it.write(AudioFiles.waveCaptureHeader(rate, channels, size.toLong()))
+            val bytes = ByteBuffer.allocate(pcm.size * 4).order(LITTLE_ENDIAN)
+            bytes.asFloatBuffer().put(pcm)
+            it.write(bytes.array())
+        }
+        return file to pcm
+    }
+
+    @Test fun automationIsSampleAccurateForAllPresetsAndBlockSizes() {
+        val frames = 17117
+        for (channels in 1..2) {
+            val (file, pcm) = wave(48000, channels, frames)
+            for (recipe in factoryPresets) {
+                val t = Take("1234567890", "Mix", Config(channels = channels, recipe = recipe),
+                    frames.toLong(), offset = 1f,
+                    gains = listOf(Gain(4096, -6f), Gain(1, 4f), Gain(1, 6f), Gain(8193, 10f)))
+                val expected = FloatArray(pcm.size)
+                val dsp = Processor(48000, channels, recipe)
+                val edges = listOf(0 to 1f, 1 to 7f, 4096 to -5f, 8193 to 11f, frames to 0f)
+                for ((from, to) in edges.zipWithNext()) {
+                    val block = pcm.copyOfRange(from.first * channels, to.first * channels)
+                    dsp.process(block, block.size, from.second, true)
+                    block.copyInto(expected, from.first * channels)
+                }
+                TakeStream(file, t, mix = true).use { stream ->
+                    val samples = FloatArray(17297)
+                    val read = FloatArray(pcm.size)
+                    var pos = 0
+                    while (true) {
+                        val n = stream.read(samples, if (pos == 0) 17071 else 501)
+                        if (n == 0) break
+                        samples.copyInto(read, pos, 0, n)
+                        pos += n
+                        assertEquals(pos.toLong(), stream.position * channels)
+                    }
+                    assertArrayEquals(recipe.name, expected, read, 0f)
+                    for (at in listOf(4109, 0, 16497, 4097, 1, 1, frames)) {
+                        stream.seek(at.toLong())
+                        val n = stream.read(samples, 18)
+                        assertArrayEquals(expected.copyOfRange(at * channels, at * channels + n),
+                            samples.copyOf(n), 0f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun dryAndDisabledAutomationPreserveTheirInputs() {
+        val (file, pcm) = wave(48000, 2, 20123)
+        val config = Config(channels = 2, gain = 8f)
+        val t = Take("1234567890", "Mix", config, 20123, originalGain = false, offset = 1.5f,
+            gains = listOf(Gain(0, -18f), Gain(4300, 24f)))
+        val expected = pcm.copyOf()
+        Processor(48000, 2, config.recipe).process(expected, expected.size, 1.5f, true)
+        for (mix in listOf(false, true)) {
+            TakeStream(file, t, mix).use { s ->
+                val out = FloatArray(pcm.size)
+                assertEquals(pcm.size, s.read(out))
+                assertArrayEquals(if (mix) expected else pcm, out, 0f)
+                s.seek(0)
+                assertEquals(2, s.read(out, 3))
+                assertEquals(1L, s.position)
+            }
+        }
+    }
+
+    @Test fun arbitrarySeekWarmsOnlyBoundedHistoryAndAcceptsCancellation() {
+        val rate = 8000
+        val frames = 50 * rate
+        val (file, pcm) = wave(rate, 1, frames, .08f)
+        val config = Config(rate = rate)
+        val t = Take("1234567890", "Mix", config, frames.toLong(), gains = listOf(Gain(5, -4f)))
+        val expected = pcm.copyOf()
+        Processor(rate, 1, config.recipe).process(expected, expected.size, -4f, true)
+        TakeStream(file, t, true).use { s ->
+            var guard = 0
+            s.seek((frames - 10L)) { guard++ }
+            assertTrue(guard in 1..15)
+            val samples = FloatArray(100)
+            assertEquals(10, s.read(samples))
+            assertArrayEquals(expected.copyOfRange(frames - 10, frames), samples.copyOf(10), 1e-6f)
+            assertTrue(runCatching { s.seek(240000) { error("cancelled") } }.isFailure)
+            s.seek(0)
+            assertEquals(0L, s.position)
+        }
+    }
+
+    @Test fun partialStreamsCannotReplaceAnExistingFile() {
+        val (file, _) = wave(48000, 2, 1400)
+        val dest = folder.newFile().apply { writeText("keep") }
+        val aborted = runCatching {
+            AudioFiles.encodePcm(file, dest, "WAV32", 48000, 2, 1400) { _, n -> n - 2 }
+        }
+        assertTrue(aborted.isFailure)
+        assertEquals("keep", dest.readText())
+        assertEquals(2, folder.root.listFiles()!!.size)
+    }
+
+    @Test fun silentSinkHandlesPartialWritesHeadWrapAndSeekToShortTail() {
+        val (file, pcm) = wave(48000, 2, 17051, 1.3f)
+        val t = Take("1234567890", "Mix", Config(channels = 2), 17051)
+        val preview = Preview(0)
+        val runs = mutableListOf<MutableList<Float>>()
+        var cursor = Int.MAX_VALUE - 54
+        var started = 0
+        var finished = 0L
+        var oldRequest: (() -> Boolean)? = null
+        val sink = object : PreviewSink {
+            override fun flush() { runs.add(mutableListOf()) }
+            override fun head() = cursor
+            override fun play() { started++ }
+            override fun endOfInput(sent: Long) { finished = sent }
+            override fun write(data: FloatArray, offset: Int, count: Int): Int {
+                val n = minOf(count, 234)
+                for (i in offset until offset + n) runs.last().add(data[i])
+                cursor += n / 2
+                if (runs.size == 1 && runs[0].size > 10000) preview.seek(t.frames - 9)
+                return n
+            }
+        }
+        TakeStream(file, t, false).use { input ->
+            preview.stream(input, 2, sink, {}) { frame, current ->
+                if (oldRequest == null) {
+                    assertEquals(117L, frame)
+                    oldRequest = current
+                }
+                assertTrue(frame in 0..t.frames)
+            }
+        }
+        assertEquals(2, started)
+        assertFalse(oldRequest!!.invoke())
+        assertEquals(9L, finished)
+        assertEquals(2, runs.size)
+        assertEquals(18, runs.last().size)
+        for ((i, run) in runs.withIndex()) {
+            val start = if (i == 0) 0 else pcm.size - 18
+            for (p in run.indices) assertEquals(pcm[start + p].coerceIn(-1f, 1f), run[p], 0f)
+        }
+    }
+
+    @Test fun blockedSinkIsCancellableBeforeTheFirstFrame() {
+        val (file, _) = wave(48000, 1, 1500)
+        val t = Take("1234567890", "Mix", Config(), 1500)
+        var attempts = 0
+        val sink = object : PreviewSink {
+            override fun flush() = Unit
+            override fun head() = 0
+            override fun play() = fail("output should remain silent")
+            override fun endOfInput(sent: Long) = fail("premature EOF")
+            override fun write(data: FloatArray, offset: Int, count: Int): Int { attempts++; return 0 }
+        }
+        val failure = runCatching {
+            TakeStream(file, t, true).use { input ->
+                Preview(0).stream(input, 1, sink, {
+                    if (attempts == 2) throw java.util.concurrent.CancellationException()
+                }) { _, _ -> fail("no progress") }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is java.util.concurrent.CancellationException)
+        assertEquals(2, attempts)
+    }
+}

@@ -27,75 +27,86 @@ object AudioFiles {
         require(rate in 8000..384000 && channels in 1..2)
         val bytes = raw.length()
         require(bytes > 0 && bytes % (4 * channels) == 0L) { "Неполная запись" }
-        val frames = bytes / 4 / channels
+        DataInputStream(raw.inputStream().buffered()).use { input ->
+            val data = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
+            val floats = data.asFloatBuffer()
+            encodePcm(raw, dest, format, rate, channels, bytes / 4 / channels) { samples, count ->
+                input.readFully(data.array(), 0, count * 4)
+                floats.position(0)
+                floats.get(samples, 0, count)
+                process?.invoke(samples, count)
+                count
+            }
+        }
+    }
+
+    /** Pull one block at a time. A short source cannot silently truncate the destination. */
+    internal fun encodePcm(
+        source: File, dest: File, format: String, rate: Int, channels: Int, frames: Long,
+        read: (FloatArray, Int) -> Int
+    ) {
+        require(rate in 8000..384000 && channels in 1..2)
+        require(frames in 1..(Long.MAX_VALUE - 94) / (4 * channels))
         val bits = when (format) {
             "WAV32" -> 32
             "WAV24", "FLAC" -> 24
             "WAV16" -> 16
             else -> error("Неизвестный формат $format")
         }
-        writeSafe(raw, dest) { temp ->
-            DataInputStream(raw.inputStream().buffered()).use { input ->
-                val data = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
-                val floats = data.asFloatBuffer()
-                val samples = FloatArray(BLOCK)
-                var remaining = bytes
-                fun readBlock(capacity: Int): Int {
-                    val count = minOf(remaining / 4, minOf(capacity, BLOCK).toLong()).toInt()
-                    input.readFully(data.array(), 0, count * 4)
-                    remaining -= count * 4
-                    if (process != null || bits != 32) {
-                        floats.position(0)
-                        floats.get(samples, 0, count)
-                        process?.invoke(samples, count)
-                    }
-                    return count
-                }
-                temp.outputStream().buffered().use { out ->
-                    if (format == "FLAC") {
-                        val spec = MediaFormat.createAudioFormat(FLAC, rate, channels).apply {
-                            setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
-                            setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
-                        }
-                        val codec = MediaCodec.createEncoderByType(FLAC)
-                        var headerWritten = false
-                        pump(codec, spec, { buf, info ->
-                            val capacity = buf.capacity() / (4 * channels) * channels
-                            check(capacity > 0)
-                            info.presentationTimeUs = (bytes - remaining) / (4 * channels) * 1_000_000L / rate
-                            val n = readBlock(capacity)
-                            buf.order(LITTLE_ENDIAN).asFloatBuffer().put(samples, 0, n)
-                            info.size = n * 4
-                            if (remaining == 0L) info.flags = EOS
-                        }, { buf, config ->
-                            if (config && headerWritten) return@pump
-                            if (!headerWritten) {
-                                check(config) { "Нет заголовка FLAC" }
-                                headerWritten = true
-                            }
-                            out.writeBuffer(buf)
-                        })
-                    } else {
-                        out.write(wavHeader(rate, channels, bits, frames))
-                        while (remaining > 0) {
-                            val n = readBlock(BLOCK)
-                            data.clear()
-                            when (bits) {
-                                32 -> if (process != null) data.asFloatBuffer().put(samples, 0, n)
-                                16 -> for (i in 0 until n) data.putShort(quantize(samples[i], 32768).toShort())
-                                24 -> for (i in 0 until n) {
-                                    val v = quantize(samples[i], 8388608)
-                                    data.putShort(v.toShort())
-                                    data.put((v shr 16).toByte())
-                                }
-                            }
-                            out.write(data.array(), 0, n * bits / 8)
-                        }
-                        if ((frames * channels * (bits / 8)) % 2 != 0L) out.write(0)
-                    }
-                }
-                check(remaining == 0L && raw.length() == bytes) { "Размер исходника изменился при экспорте" }
+        val originalBytes = source.length()
+        writeSafe(source, dest) { temp ->
+            val samples = FloatArray(BLOCK)
+            var remaining = frames
+            fun pull(capacity: Int): Int {
+                val count = minOf(remaining, (minOf(capacity, BLOCK) / channels).toLong()).toInt() * channels
+                check(count > 0 && read(samples, count) == count) { "Неполный блок аудио" }
+                remaining -= count / channels
+                return count
             }
+            temp.outputStream().buffered().use { out ->
+                if (format == "FLAC") {
+                    val spec = MediaFormat.createAudioFormat(FLAC, rate, channels).apply {
+                        setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+                        setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
+                    }
+                    val codec = MediaCodec.createEncoderByType(FLAC)
+                    var headerWritten = false
+                    pump(codec, spec, { buf, info ->
+                        info.presentationTimeUs = (frames - remaining) * 1_000_000L / rate
+                        val n = pull(buf.capacity() / 4)
+                        buf.order(LITTLE_ENDIAN).asFloatBuffer().put(samples, 0, n)
+                        info.size = n * 4
+                        if (remaining == 0L) info.flags = EOS
+                    }, { buf, config ->
+                        if (config && headerWritten) return@pump
+                        if (!headerWritten) {
+                            check(config) { "Нет заголовка FLAC" }
+                            headerWritten = true
+                        }
+                        out.writeBuffer(buf)
+                    })
+                } else {
+                    val data = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
+                    val floats = data.asFloatBuffer()
+                    out.write(wavHeader(rate, channels, bits, frames))
+                    while (remaining > 0) {
+                        val n = pull(BLOCK)
+                        data.clear()
+                        when (bits) {
+                            32 -> { floats.position(0); floats.put(samples, 0, n) }
+                            16 -> for (i in 0 until n) data.putShort(quantize(samples[i], 32768).toShort())
+                            24 -> for (i in 0 until n) {
+                                val v = quantize(samples[i], 8388608)
+                                data.putShort(v.toShort())
+                                data.put((v shr 16).toByte())
+                            }
+                        }
+                        out.write(data.array(), 0, n * bits / 8)
+                    }
+                    if ((frames * channels * (bits / 8)) % 2 != 0L) out.write(0)
+                }
+            }
+            check(remaining == 0L && source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
             if (format == "FLAC") finishFlac(temp, frames)
             check(verify(temp, format, rate, channels, frames)) { "Кодер не сохранил запись полностью" }
         }
@@ -164,11 +175,11 @@ object AudioFiles {
             position = frame
         }
 
-        fun read(out: FloatArray): Int {
+        fun read(out: FloatArray, limit: Int = out.size): Int {
             check(!closed)
-            require(out.size >= channels)
+            require(limit in channels..out.size)
             if (position == frames) return 0
-            val n = minOf(frames - position, (out.size / channels).toLong()).toInt() * channels
+            val n = minOf(frames - position, (limit / channels).toLong()).toInt() * channels
             if (wav != null) {
                 var at = 0
                 while (at < n) {

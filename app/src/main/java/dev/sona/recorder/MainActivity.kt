@@ -45,6 +45,7 @@ class MainActivity:ComponentActivity(){
             Session.busy.value=true
             Session.tasks.launch {
                 try {
+                    File(ctx.cacheDir, "source").listFiles()?.filter { it.name.startsWith("input-") }?.forEach { it.delete() }
                     File(ctx.cacheDir,"share").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86400000L}?.forEach{it.deleteRecursively()}
                     if(Session.live.value==null)Store.recover(ctx)
                 } finally { Session.busy.value=false }

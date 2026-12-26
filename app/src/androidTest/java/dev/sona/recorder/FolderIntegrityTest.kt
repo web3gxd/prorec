@@ -52,6 +52,46 @@ class FolderIntegrityTest {
         }
     }
 
+    @Test fun directAndPipedSourcesHaveTheSameFramesAndNoCacheLeak() = sandbox { root, ctx, _ ->
+        val saved = write(root, ctx)
+        val cache = File(ctx.cacheDir, "source")
+        val original = File(root, saved.basename + ".wav")
+        for (pipe in listOf(false, true)) {
+            if (pipe) assertTrue(File(root, "pipe-wave").createNewFile())
+            withSource(ctx, saved) { file ->
+                assertEquals(pipe, file.parentFile == cache)
+                assertTrue(AudioFiles.verify(file, "WAV32", 48000, 1, saved.frames))
+                TakeStream(file, saved, mix = true).use { stream ->
+                    stream.seek(1110)
+                    assertEquals(124, stream.read(FloatArray(256)))
+                }
+            }
+            val dry = Store.export(ctx, saved, false)
+            assertArrayEquals(original.readBytes(), dry.readBytes())
+            val rendered = Store.export(ctx, saved, true, fmt = "WAV24")
+            assertTrue(AudioFiles.verify(rendered, "WAV24", 48000, 1, saved.frames))
+            assertTrue(runCatching { withSource(ctx, saved) { error("cancel") } }.isFailure)
+            assertTrue(cache.list().isNullOrEmpty())
+        }
+    }
+
+    @Test fun interruptedExportCleansThePartialFileAndKeepsTheOriginal() = sandbox { root, ctx, _ ->
+        val saved = write(root, ctx)
+        val original = File(root, saved.basename + ".wav")
+        val before = original.readBytes()
+        val share = File(ctx.cacheDir, "share")
+        for (mix in listOf(false, true)) for (archive in listOf(false, true)) {
+            val failure = runCatching {
+                Store.export(ctx, saved, mix, resolve = archive) { stage, done, _ ->
+                    if (stage == "Обрабатываю звук" || done > 0) throw java.util.concurrent.CancellationException()
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is java.util.concurrent.CancellationException)
+            assertTrue(share.list().isNullOrEmpty())
+            assertArrayEquals(before, original.readBytes())
+        }
+    }
+
     @Test fun missingFolderCanBeRelinkedWithoutLosingEdits() = sandbox { root, ctx, _ ->
         val take = write(root,ctx)
         assertTrue(take.media.startsWith("content:"))

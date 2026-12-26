@@ -14,6 +14,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.json.JSONObject
 
+typealias ExportProgress = (stage: String, done: Long, total: Long) -> Unit
+
 object Store {
     private fun root(ctx:Context)=File(ctx.filesDir,"takes").apply{ mkdirs() }
     private fun folder(ctx:Context,id:String)=File(root(ctx),id).apply{ mkdirs() }
@@ -45,11 +47,6 @@ object Store {
         .mapNotNull { dir -> parse(File(dir,"take.json"))?.takeIf { it.id == dir.name } }.sortedByDescending{it.created}
     private fun local(ctx:Context,t:Take)=capture(ctx,t.id).audio(t)
     fun original(ctx:Context,t:Take):Uri = if(local(ctx,t).isFile) Uri.fromFile(local(ctx,t)) else t.media.toUri()
-    private fun copyOriginal(ctx:Context,t:Take,dst:File) {
-        val src=original(ctx,t)
-        require(src.toString().isNotBlank()){"Файл недоступен. Выбери папку ещё раз"}
-        ctx.contentResolver.openInputStream(src)!!.use { input->dst.outputStream().use{input.copyTo(it,256*1024)} }
-    }
     fun update(ctx: Context, t: Take) {
         write(meta(ctx, t.id), t)
         Session.revision.update { it + 1 }
@@ -114,78 +111,119 @@ object Store {
         Session.revision.update { it + 1 }
         return count
     }
-    private fun render(ctx:Context,t:Take,file:File,format:String) {
-        val config=t.config
-        val src=local(ctx,t)
-        val copy=if(src.isFile)src else File(file.parentFile,"source."+t.ext)
-        val raw=File(file.parentFile,"render.f32")
-        try{
-            if(!src.isFile)copyOriginal(ctx,t,copy)
-            AudioFiles.decode(copy,raw)
-            require(t.frames>0 && raw.length()%(4*config.channels)==0L &&
-                raw.length()/(4*config.channels)==t.frames){"Длина исходника не совпадает с метаданными"}
-            val dsp=Processor(config.rate,config.channels,config.recipe)
-            val changes=if(t.originalGain)t.gains.sortedBy{it.frame} else emptyList()
-            var at=0L
-            var point=0
-            var db=if(t.originalGain)config.gain else 0f
-            val tmp=FloatArray(8192)
-            AudioFiles.encode(raw,file,format,config.rate,config.channels){samples,count->
-                var done=0
-                while(done<count){
-                    while(point<changes.size && changes[point].frame<=at)db=changes[point++].db
-                    val framesLeft=(count-done)/config.channels
-                    val segment=if(point<changes.size)minOf(framesLeft.toLong(),changes[point].frame-at).toInt() else framesLeft
-                    val n=segment*config.channels
-                    samples.copyInto(tmp,0,done,done+n)
-                    dsp.process(tmp,n,(db+t.offset).coerceIn(-60f,36f),config.protect)
-                    tmp.copyInto(samples,done,0,n)
-                    done+=n
-                    at+=segment
+    private fun render(t: Take, source: File, file: File, format: String, progress: ExportProgress) {
+        val c = t.config
+        TakeStream(source, t, mix = true).use { stream ->
+            AudioFiles.encodePcm(source, file, format, c.rate, c.channels, t.frames) { buffer, count ->
+                progress("Обрабатываю звук", stream.position, t.frames)
+                val n = stream.read(buffer, count)
+                if (stream.position == t.frames) progress("Проверяю файл", 0, 0)
+                n
+            }
+        }
+    }
+
+    private fun verifyOriginal(file: File, t: Take, progress: ExportProgress) {
+        val c = t.config
+        progress("Проверяю исходник", 0, 0)
+        check(AudioFiles.verify(file, c.format, c.rate, c.channels, t.frames)) {
+            "Формат или длина файла не совпадают с записью"
+        }
+    }
+
+    fun export(
+        ctx: Context, t: Take, processed: Boolean, resolve: Boolean = false, fps: Double = 25.0,
+        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format,
+        progress: ExportProgress = { _, _, _ -> }
+    ): File {
+        val dir = File(ctx.cacheDir, "share/" + UUID.randomUUID())
+        check(dir.mkdirs()) { "Нет места для экспорта" }
+        val extension = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
+        val base = t.title.replace(Regex("[^А-Яа-яЁёA-Za-z0-9 _.-]"), "_")
+            .take(60).trim { it == ' ' || it == '.' }.ifBlank { t.basename }
+        val file = File(dir, base + (if (processed) "_mix" else "") + "." + extension)
+        try {
+            return withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
+                if (processed) render(t, source, file, fmt, progress)
+                if (resolve) {
+                    // For a dry take stream the original directly into the archive, without a second copy.
+                    if (!processed) verifyOriginal(source, t, progress)
+                    val media = if (processed) file else source
+                    val marks = t.marks.filter { includeAuto || it.kind != "auto" }
+                    val parts = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc)
+                    val zip = File(dir, file.nameWithoutExtension + "_Resolve.zip")
+                    ZipOutputStream(zip.outputStream().buffered()).use { z ->
+                        z.setLevel(0)
+                        val size = media.length()
+                        z.putNextEntry(ZipEntry(file.name))
+                        val bytes = media.inputStream().use { input ->
+                            input.copyAudio(z) { progress("Собираю архив", it, size) }
+                        }
+                        check(bytes == size && size > 0) { "Исходник изменился при экспорте" }
+                        z.closeEntry()
+                        for (part in parts) {
+                            z.putNextEntry(ZipEntry(part.name))
+                            part.inputStream().use { it.copyTo(z) }
+                            z.closeEntry()
+                        }
+                    }
+                    java.util.zip.ZipFile(zip).use { z ->
+                        check(z.getEntry(file.name)?.size == media.length())
+                        check(parts.all { z.getEntry(it.name)?.size == it.length() })
+                    }
+                    if (processed) file.delete()
+                    parts.forEach { it.delete() }
+                    zip
+                } else {
+                    if (!processed) {
+                        val size = source.length()
+                        source.inputStream().use { input ->
+                            file.outputStream().use { out ->
+                                val bytes = input.copyAudio(out) { progress("Копирую оригинал", it, size) }
+                                check(size > 0 && bytes == size) { "Неполная копия исходника" }
+                            }
+                        }
+                        verifyOriginal(file, t, progress)
+                    }
+                    file
                 }
             }
-        }finally{
-            raw.delete()
-            if(copy!=src)copy.delete()
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
         }
     }
-    fun export(ctx:Context,t:Take,processed:Boolean,resolve:Boolean=false,fps:Double=25.0,tc:String="01:00:00:00",includeAuto:Boolean=false,fmt:String=t.config.format):File{
-        val dir=File(ctx.cacheDir,"share/"+UUID.randomUUID()).apply{mkdirs()}
-        val extension=if(processed){if(fmt=="FLAC")"flac" else "wav"}else t.ext
-        val base=t.title.replace(Regex("[^А-Яа-яЁёA-Za-z0-9 _.-]"),"_").take(60).trim().ifBlank{t.basename}
-        val file=File(dir,base+(if(processed)"_mix" else "")+"."+extension)
-        if(processed)render(ctx,t,file,fmt) else copyOriginal(ctx,t,file)
-        if(!resolve)return file
-        val marks=t.marks.filter{includeAuto||it.kind!="auto"}
-        val xmlEdl=Markers.export(file,marks,t.config.rate,t.config.channels,t.frames,fps,tc)
-        val zip=File(dir,file.nameWithoutExtension+"_Resolve.zip")
-        ZipOutputStream(zip.outputStream().buffered()).use { z->
-            z.setLevel(0)
-            for(part in listOf(file)+xmlEdl){
-                z.putNextEntry(ZipEntry(part.name))
-                part.inputStream().use{it.copyTo(z,256*1024)}
-                z.closeEntry()
+
+    fun download(ctx: Context, file: File, progress: ExportProgress = { _, _, _ -> }) {
+        val cr = ctx.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, when (file.extension) {
+                "zip" -> "application/zip"
+                "flac" -> "audio/flac"
+                else -> "audio/x-wav"
+            })
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/prorec")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        try {
+            val size = file.length()
+            val bytes = checkNotNull(cr.openOutputStream(uri)).use { out ->
+                file.inputStream().use { input ->
+                    input.copyAudio(out) { progress("Сохраняю в загрузки", it, size) }
+                }
             }
-        }
-        file.delete()
-        return zip
-    }
-    fun download(ctx:Context,file:File) {
-        val cr=ctx.contentResolver
-        val values=ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME,file.name)
-            put(MediaStore.MediaColumns.MIME_TYPE,when(file.extension){"zip"->"application/zip";"flac"->"audio/flac";else->"audio/x-wav"})
-            put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/prorec")
-            put(MediaStore.MediaColumns.IS_PENDING,1)
-        }
-        val uri=checkNotNull(cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
-        try{
-            cr.openOutputStream(uri)!!.use{out->file.inputStream().use{it.copyTo(out,256*1024)}}
+            check(size > 0 && size == bytes)
+            checkNotNull(cr.openFileDescriptor(uri, "r")).use { descriptor ->
+                check(descriptor.statSize == size) { "Файл в загрузках сохранён не полностью" }
+            }
+            progress("Публикую файл", size, size)
             values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING,0)
-            check(cr.update(uri,values,null,null)>0)
-        }catch(e:Exception){
-            cr.delete(uri,null,null)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            check(cr.update(uri, values, null, null) > 0)
+        } catch (e: Exception) {
+            runCatching { cr.delete(uri, null, null) }
             throw e
         }
     }

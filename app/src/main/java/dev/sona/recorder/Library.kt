@@ -1,7 +1,6 @@
 package dev.sona.recorder
 
-import android.media.MediaPlayer
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -88,6 +87,11 @@ import kotlin.math.*
     }
 }
 
+private fun frameClock(frame: Long, rate: Int): String {
+    val ms = frame * 1000 / rate
+    return clock(ms) + ".%03d".format(Locale.US, ms % 1000)
+}
+
 private val saves=Mutex()
 @Composable fun Detail(initial:Take,back:()->Unit){
     val ctx=LocalContext.current
@@ -96,13 +100,13 @@ private val saves=Mutex()
     var t by remember(initial.id){mutableStateOf(initial)}
     var modal by rememberSaveable(t.id){mutableStateOf("")}
     var index by rememberSaveable(t.id){mutableIntStateOf(-1)}
-    var at by rememberSaveable(t.id){mutableLongStateOf(0)}
+    var frame by rememberSaveable(t.id){mutableLongStateOf(0)}
     var mix by rememberSaveable(t.id){mutableStateOf(false)}
     var playing by remember{mutableStateOf(false)}
     var preparing by remember{mutableStateOf(false)}
-    var player by remember{mutableStateOf<MediaPlayer?>(null)}
+    var player by remember{mutableStateOf<Preview?>(null)}
     var task by remember{mutableStateOf<Job?>(null)}
-    var render by remember{mutableStateOf<File?>(null)}
+    var dragging by remember(t.id){mutableStateOf<Long?>(null)}
     var offset by remember(t.id){mutableFloatStateOf(t.offset)}
     val scope=rememberCoroutineScope()
     val owner=LocalLifecycleOwner.current
@@ -110,23 +114,17 @@ private val saves=Mutex()
     fun release() {
         task?.cancel()
         task=null
-        player?.release()
         player=null
         playing=false
         preparing=false
     }
-    fun invalidate(){
-        release()
-        render?.delete()
-        render=null
-    }
     DisposableEffect(owner){
-        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_STOP)release()}
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE || event==Lifecycle.Event.ON_STOP)release()}
         owner.lifecycle.addObserver(observer)
-        onDispose{owner.lifecycle.removeObserver(observer);invalidate()}
+        onDispose{owner.lifecycle.removeObserver(observer);release()}
     }
     fun save(updated:Take){
-        if(t.config!=updated.config||t.offset!=updated.offset||t.originalGain!=updated.originalGain)invalidate()
+        if(t.config!=updated.config||t.offset!=updated.offset||t.originalGain!=updated.originalGain)release()
         t=updated
         Session.tasks.launch(start=CoroutineStart.UNDISPATCHED){
             saves.withLock {
@@ -136,46 +134,43 @@ private val saves=Mutex()
             }
         }
     }
-    fun seek(ms:Long){
-        at=ms.coerceIn(0,t.millis)
-        if(!preparing)player?.seekTo(at,MediaPlayer.SEEK_CLOSEST)
+    fun seek(to: Long) {
+        frame = to.coerceIn(0L, t.frames)
+        player?.seek(frame)
     }
-    fun play(){
-        if(preparing){release();return}
-        if(playing){player?.pause();playing=false;return}
-        if(at>=t.millis)at=0
-        if(player!=null){ player?.start();playing=true;return }
-        preparing=true
-        task=scope.launch {
-            try{
-                val uri=if(!mix)Store.original(ctx,t) else{
-                    if(render==null)render=withContext(Dispatchers.IO){Store.export(app,t,true,fmt="WAV16")}
-                    Uri.fromFile(render!!)
-                }
-                ensureActive()
-                val mp=MediaPlayer()
-                player=mp
-                mp.setOnCompletionListener{playing=false;seek(0)}
-                mp.setOnErrorListener { _,_,_->release();Session.status.value="Ошибка воспроизведения";true }
-                mp.setOnPreparedListener {
-                    if(player===it && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
-                        preparing=false
-                        it.seekTo(at,MediaPlayer.SEEK_CLOSEST)
-                        it.start()
-                        playing=true
+    fun play() {
+        if (preparing || playing) { release(); return }
+        if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (frame >= t.frames) frame = 0
+        val preview = Preview(frame)
+        player = preview
+        preparing = true
+        task = scope.launch {
+            try {
+                preview.play(app, t, mix) { current ->
+                    if (player === preview) {
+                        frame = current
+                        preparing = false
+                        playing = true
                     }
                 }
-                mp.setDataSource(ctx,uri)
-                mp.prepareAsync()
-            }catch(e:Exception){
-                if(e is CancellationException)throw e
-                release()
-                Session.status.value="Не удалось открыть аудио"
+                if (player === preview) frame = 0L
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (player === preview) Session.status.value = when (e) {
+                    is java.io.FileNotFoundException, is SecurityException -> "Нет доступа к записи. Выбери папку ещё раз."
+                    else -> "Не удалось воспроизвести запись. Проверь исходник и аудиовыход."
+                }
+            } finally {
+                if (player === preview) {
+                    player = null
+                    task = null
+                    playing = false
+                    preparing = false
+                }
             }
         }
-    }
-    LaunchedEffect(playing){
-        while(playing){delay(80);player?.let{at=it.currentPosition.toLong().coerceIn(0,t.millis)}}
     }
     val close={modal=""}
     fun open(value:String){release();modal=value}
@@ -195,16 +190,18 @@ private val saves=Mutex()
             item{
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink).padding(16.dp)){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                        Text(clock(at)+".%02d".format(Locale.US,at/10%100),color=Mint,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+                        Text(frameClock(dragging ?: frame, t.config.rate),color=Mint,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
                         Text(clock(t.millis),color=Lilac)
                     }
-                    val progress=at.toFloat()/t.millis.coerceAtLeast(1L)
+                    val progress=(dragging ?: frame).toFloat()/t.frames.coerceAtLeast(1L)
                     Wave(t.peaks,Modifier.fillMaxWidth().padding(vertical=10.dp).height(102.dp).pointerInput(t.frames){
-                        detectTapGestures{seek((t.millis*(it.x/size.width)).toLong())}
+                        detectTapGestures { seek((t.frames * (it.x.toDouble() / size.width)).roundToLong()) }
                     },marks=t.marks,end=t.frames,position=progress)
-                    Slider(progress,{seek((it*t.millis).toLong())},Modifier.fillMaxWidth().height(28.dp),colors=SliderDefaults.colors(thumbColor=Mint,activeTrackColor=Mint,inactiveTrackColor=Color(0xff54486b)))
+                    Slider(progress, { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
+                        Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                        onValueChangeFinished = { dragging?.let { seek(it) }; dragging = null }, colors=SliderDefaults.colors(thumbColor=Mint,activeTrackColor=Mint,inactiveTrackColor=Color(0xff54486b)))
                     Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        CircleAction(if(playing||preparing)"pause-bold" else "play-bold",if(playing)"Пауза" else "Воспроизвести",{play()},Mint,Ink,56,24)
+                        CircleAction(if(playing||preparing)"pause-bold" else "play-bold",if(preparing)"Отменить подготовку" else if(playing)"Пауза" else "Воспроизвести",{play()},Mint,Ink,56,24)
                         Row(Modifier.weight(1f).clip(CircleShape).background(Color(0xff3d3252)).padding(3.dp)){
                             listOf("Оригинал","Микс").forEachIndexed{i,name->
                                 val enabled=mix==(i==1)
@@ -260,11 +257,11 @@ private val saves=Mutex()
                 }
             }
             itemsIndexed(t.marks){i,m->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(colors.surfaceContainer).clickable{seek(m.frame*1000/t.config.rate)}.padding(start=12.dp,end=4.dp,top=4.dp,bottom=4.dp),
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(colors.surfaceContainer).clickable{seek(m.frame)}.padding(start=12.dp,end=4.dp,top=4.dp,bottom=4.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                     Box(Modifier.size(34.dp).background(Ink,CircleShape),contentAlignment=Alignment.Center){Glyph("bookmark-bold",18,markColor(m.kind))}
                     Text(m.label,Modifier.weight(1f),fontSize=15.sp)
-                    Text(clock(m.frame*1000/t.config.rate),fontSize=13.sp,color=colors.onSurfaceVariant)
+                    Text(frameClock(m.frame,t.config.rate),fontSize=13.sp,color=colors.onSurfaceVariant)
                     CircleAction("pen","Изменить метку",{index=i;open("mark")},size=17)
                 }
             }
@@ -275,7 +272,7 @@ private val saves=Mutex()
     }
     when(modal){
         "name"->{
-            var value by remember{mutableStateOf(t.title)}
+            var value by rememberSaveable{mutableStateOf(t.title)}
             Sheet("Название",close){
                 OutlinedTextField(value,{value=it.take(70)},singleLine=true,modifier=Modifier.fillMaxWidth())
                 Button({save(t.copy(title=value.trim()));close()},enabled=value.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Сохранить")}
@@ -285,13 +282,13 @@ private val saves=Mutex()
             Text(t.input.ifBlank{"Микрофон"},fontWeight=FontWeight.SemiBold)
             Text(t.info)
             Text("Файл · "+formats[t.config.format]+"\n"+t.frames+" аудиокадров\n"+t.basename+"."+t.ext)
-            Text(if(t.media.isEmpty())"Внутренняя память prorec" else Uri.parse(t.media).lastPathSegment.orEmpty())
+            Text(if(t.media.isEmpty())"Внутренняя память prorec" else t.media.toUri().lastPathSegment.orEmpty())
         }
         "history"->Sheet("История усиления",close){
             Text("При смене эффектов автозащита рассчитывается заново. Здесь показаны значения во время записи.",fontSize=14.sp,color=colors.onSurfaceVariant)
             val events=(t.gains.map{it to "Вручную"}+t.autos.map{it to "Авто"}).sortedBy{it.first.frame}
             events.takeLast(250).forEach{(event,name)->
-                Text(clock(event.frame*1000/t.config.rate)+"   ·   "+name+"   "+gainText(event.db),Modifier.fillMaxWidth().clickable{seek(event.frame*1000/t.config.rate);close()}.padding(8.dp))
+                Text(frameClock(event.frame,t.config.rate)+"   ·   "+name+"   "+gainText(event.db),Modifier.fillMaxWidth().clickable{seek(event.frame);close()}.padding(8.dp))
             }
             if(events.size>250)Text("Показано 250 последних изменений.")
         }
@@ -299,7 +296,7 @@ private val saves=Mutex()
         "mark"->{
             val m=t.marks.getOrNull(index)
             MarkEditor({kind,label->
-                val mark=Mark(m?.frame?:((at*t.config.rate/1000).coerceIn(0L,(t.frames-1).coerceAtLeast(0L))),label,kind)
+                val mark=Mark(m?.frame?:frame.coerceIn(0L, (t.frames-1).coerceAtLeast(0L)),label,kind)
                 save(t.copy(marks=(t.marks.filterIndexed{i,_->i!=index}+mark).sortedBy{it.frame}))
                 close()
             },close,m,if(m==null)null else {{save(t.copy(marks=t.marks.filterIndexed{i,_->i!=index}));close()}})
@@ -308,7 +305,7 @@ private val saves=Mutex()
         "delete"->AlertDialog(onDismissRequest=close,title={Text("Удалить запись?")},
             text={Text(if(t.media.isBlank())"Исходник, метки и настройки этого дубля будут удалены безвозвратно." else "Удалится запись из библиотеки prorec. Файлы в выбранной папке приложение не тронет.")},
             confirmButton={TextButton({
-                invalidate()
+                release()
                 val id=t.id
                 Session.tasks.launch { saves.withLock{
                     val dir=File(app.filesDir,"takes/"+id)

@@ -47,6 +47,17 @@ class TestDocumentsProvider : DocumentsProvider() {
         if (mode == "r" && target.extension == "wav" && File(target.parentFile, "corrupt-wave").exists()) {
             java.io.RandomAccessFile(target, "rw").use { it.writeByte(0) }
         }
+        if (mode == "r" && target.extension == "wav" && File(target.parentFile, "pipe-wave").exists()) {
+            val pipe = ParcelFileDescriptor.createReliablePipe()
+            kotlin.concurrent.thread(name = "test document stream") {
+                runCatching {
+                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { sink ->
+                        target.inputStream().use { it.copyTo(sink) }
+                    }
+                }
+            }
+            return pipe[0]
+        }
         return ParcelFileDescriptor.open(target, ParcelFileDescriptor.parseMode(mode))
     }
 
