@@ -4,6 +4,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureSignalTest {
+    @Test fun clippingCuesUseTheFirstActualSampleOfEitherChannel() {
+        val samples = floatArrayOf(.1f, 0f, .9989f, -.999f, 1f, -.99f, .02f, -1.02f)
+        assertEquals(1, firstPeakFrame(samples, 8, 2, input = true))
+        assertEquals(3, firstPeakFrame(samples, 8, 2, input = false))
+        assertEquals(3, firstPeakFrame(samples, 8, 1, input = true))
+        assertEquals(-1, firstPeakFrame(samples, 6, 2, input = false))
+        assertEquals(-1, firstPeakFrame(samples, 2, 1, input = true))
+    }
+
+    @Test fun silenceIsConfirmedAfterThreeSecondsButMarkedAtItsStart() {
+        for (rate in listOf(44100, 48000, 96000)) for (channels in 1..2) {
+            val detector = QuietDetector(rate, channels)
+            val start = 6L * 3600 * rate
+            detector.reset(start)
+            val prefix = FloatArray(13 * channels)
+            prefix[8 * channels - 1] = -.02f
+            assertNull(detector.read(prefix, prefix.size, start, false))
+            val quiet = FloatArray((rate * 3 - 6) * channels) { -.00055f }
+            assertNull(detector.read(quiet, quiet.size, start + 13, false))
+            assertFalse(detector.active)
+            val last = start + 13 + quiet.size / channels
+            assertEquals(start + 8, detector.read(quiet, channels, last, false))
+            assertTrue(detector.active)
+            assertNull(detector.read(quiet, channels, last + 1, false))
+            assertNull(detector.read(prefix, prefix.size, last + 2, false))
+            assertFalse(detector.active)
+        }
+    }
+
+    @Test fun muteAndPauseDoNotTurnIntoFalseRoomSilence() {
+        val detector = QuietDetector(48000, 2)
+        val zeros = FloatArray(48000 * 2 * 4)
+        assertNull(detector.read(zeros, zeros.size, 0, true))
+        assertNull(detector.read(zeros, 96000, 192000, false))
+        detector.reset(240000)
+        assertNull(detector.read(zeros, 192000, 240000, false))
+        val tail = FloatArray(96000 + 4)
+        tail[96001] = .002f
+        assertEquals(240000L, detector.read(tail, tail.size, 336000, false))
+        assertFalse(detector.active)
+    }
+
     @Test fun stereoPeaksCoverTheSameBlocksBeforeAndAfterDsp() {
         val signal = CaptureSignal(48000, 2)
         val first = signal.input(floatArrayOf(.25f, -.0625f, -.75f, .5f), 4)

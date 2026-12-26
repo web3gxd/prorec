@@ -7,7 +7,7 @@ internal data class GainAdvice(val target: Float, val gain: Float, val expected:
 
 /** Measured after the recipe, at unity manual gain, before protection and the final limiter. */
 internal fun Recipe.gainAdvice(input: Float, processed: Float): GainAdvice? {
-    if (bypass || !input.isFinite() || input < .002f || input >= .999f ||
+    if (bypass || !input.isFinite() || input < .002f || input >= INPUT_PEAK ||
         !processed.isFinite() || processed <= 0f) return null
     val hasLimiter = chain.lastOrNull { it !in disabled } == Effect.LIMIT
     val target = if (hasLimiter) minOf(-9f, ceiling - 3f) else -9f

@@ -4,8 +4,53 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
+internal const val INPUT_PEAK = .999f
+
 data class ChannelPeaks(val left: Float, val right: Float)
 data class StereoPeaks(val input: ChannelPeaks, val output: ChannelPeaks)
+
+/** Find the offending audio frame, not the beginning of the 10 ms read. */
+internal fun firstPeakFrame(samples: FloatArray, count: Int, channels: Int, input: Boolean): Int {
+    for (i in 0 until count) {
+        val v = abs(samples[i])
+        if (if (input) v >= INPUT_PEAK else v > 1f) return i / channels
+    }
+    return -1
+}
+
+/** Confirm a continuous three-second interval once and place its cue at the first quiet frame. */
+internal class QuietDetector(rate: Int, private val channels: Int) {
+    private val hold = rate * 3L
+    private var start = 0L
+    var active = false
+        private set
+
+    fun reset(frame: Long) {
+        start = frame
+        active = false
+    }
+
+    fun read(samples: FloatArray, count: Int, frame: Long, muted: Boolean): Long? {
+        if (muted) {
+            reset(frame + count / channels)
+            return null
+        }
+        var cue: Long? = null
+        var i = 0
+        var next = frame
+        while (i < count) {
+            next++
+            if (abs(samples[i]) > .00056f || channels == 2 && abs(samples[i + 1]) > .00056f) {
+                reset(next)
+            } else if (!active && next - start >= hold) {
+                cue = start
+                active = true
+            }
+            i += channels
+        }
+        return cue
+    }
+}
 
 /** Preserve every finite float, including headroom above 0 dBFS. Return the first bad index. */
 internal fun replaceInvalidSamples(samples: FloatArray, count: Int): Int {
@@ -99,7 +144,7 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
     fun output(samples: FloatArray, count: Int, input: Float): Boolean {
         val block = amplitude(samples, 0, count, outputPeaks)
         out = maxOf(out, block)
-        return block > 1f && input < .999f
+        return block > 1f && input < INPUT_PEAK
     }
 
     private fun amplitude(samples: FloatArray, start: Int, end: Int, peaks: FloatArray): Float {

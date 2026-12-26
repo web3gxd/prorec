@@ -457,7 +457,7 @@ fun TestInput(c: Config, close: () -> Unit) {
     val advice = if (p.complete) c.recipe.gainAdvice(p.maximum, p.processed) else null
     val reason = when {
         p.warning.isNotBlank() -> p.warning
-        p.maximum >= .999f -> "Перегруз на входе. Отодвинь микрофон или снизь уровень на приёмнике."
+        p.maximum >= INPUT_PEAK -> "Перегруз на входе. Отодвинь микрофон или снизь уровень на приёмнике."
         c.recipe.bypass -> "Оригинал · gain выключен"
         !p.complete -> "Скажи несколько слов обычным голосом, затем чуть громче."
         advice == null -> "Слишком тихо для оценки. Поднеси микрофон ближе."
@@ -471,12 +471,13 @@ fun TestInput(c: Config, close: () -> Unit) {
                     Text(p.input, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(if (p.complete) "Готово" else "${(5 - p.seconds.toInt()).coerceAtLeast(1)} с", color = colors.primary)
                 }
-                Meter(if (p.complete) "Пик" else "Вход", p.peak, Modifier.fillMaxWidth(), p.stereo)
+                Meter(if (p.complete) "Пик" else "Вход", p.peak, (p.seconds * c.rate).toLong(),
+                    stereo = p.stereo)
                 if (!p.complete) LinearProgressIndicator(progress = { (p.seconds / 5).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 if (p.info.isNotBlank()) Caption(p.info)
             }
         }
-        if (reason.isNotEmpty()) Text(reason, color = if (p.warning.isNotEmpty() || p.maximum >= .999f) colors.error else colors.onSurface)
+        if (reason.isNotEmpty()) Text(reason, color = if (p.warning.isNotEmpty() || p.maximum >= INPUT_PEAK) colors.error else colors.onSurface)
         else if (advice != null) {
             val suggested = advice.gain
             val expected = "%.1f".format(java.util.Locale.forLanguageTag("ru"), advice.expected)

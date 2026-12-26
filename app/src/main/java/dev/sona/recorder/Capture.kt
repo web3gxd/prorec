@@ -215,8 +215,7 @@ class Capture : Service() {
         private var noticeMarks = 0
         private var clippedUntil = 0L
         private var outputClippedUntil = 0L
-        private var lastSound = 0L
-        private var silence = false
+        private val quiet = QuietDetector(rate, channels)
         private var lostSince = 0L
         private var routeId = 0
         private var wasMuted = false
@@ -235,6 +234,7 @@ class Capture : Service() {
             val device = mic.actual
             if (device != null && device.id != routeId) {
                 clock.reset(signal.frames)
+                quiet.reset(signal.frames)
                 routeId = device.id
                 val name = inputLabel(device)
                 if (take.input.isNotBlank()) mark("Вход · $name")
@@ -251,6 +251,7 @@ class Capture : Service() {
             mic.start()
             reportRoute()
             clock.reset(signal.frames)
+            quiet.reset(signal.frames)
             lastData = elapsedRealtime()
         }
 
@@ -274,8 +275,7 @@ class Capture : Service() {
                         paused = true
                     }
                     signal.clearMeters()
-                    lastSound = signal.frames
-                    silence = false
+                    quiet.reset(signal.frames)
                     clippedUntil = 0
                     outputClippedUntil = 0
                     invalidUntil = 0
@@ -305,20 +305,19 @@ class Capture : Service() {
             val frame = signal.frames
             val input = signal.input(samples, count)
             Session.latestFrame = signal.frames
-            if (input >= .999f) {
-                if (frame >= clippedUntil) mark("Пик на входе", frame)
-                clippedUntil = frame + rate * 2
+            if (input >= INPUT_PEAK) {
+                val at = frame + firstPeakFrame(samples, count, channels, input = true)
+                if (at >= clippedUntil) mark("Пик на входе", at)
+                clippedUntil = at + rate * 2
             }
-            if (input > .00056f || mic.muted) lastSound = frame
-            val quiet = frame - lastSound > 3L * rate
-            if (quiet && !silence) mark("Тишина", frame)
-            silence = quiet
+            quiet.read(samples, count, frame, mic.muted)?.let { mark("Тишина", it) }
             processor?.let { dsp ->
                 try {
                     dsp.process(samples, count, gain, config.protect)
                     if (signal.output(samples, count, input)) {
-                        if (frame >= outputClippedUntil) mark("Пик на выходе", frame)
-                        outputClippedUntil = frame + rate * 2
+                        val at = frame + firstPeakFrame(samples, count, channels, input = false)
+                        if (at >= outputClippedUntil) mark("Пик на выходе", at)
+                        outputClippedUntil = at + rate * 2
                     }
                     val auto = dsp.autoDb
                     val prior = take.autos.lastOrNull()?.db ?: 0f
@@ -345,7 +344,7 @@ class Capture : Service() {
                 take.frames < outputClippedUntil -> "Пик выше 0 dBFS · снизь усиление"
                 take.frames < gapUntil -> "Возможный пропуск · метка добавлена"
                 mic.warning.isNotEmpty() -> mic.warning
-                silence -> "Тишина"
+                quiet.active -> "Тишина"
                 processor == null -> "Ошибка обработки · пишется оригинал"
                 else -> ""
             }

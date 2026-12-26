@@ -255,9 +255,9 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
             if (live != null) {
                 Wave(live.wave, graph, live = true, marks = live.take.marks, end = live.take.frames, rate = c.rate)
                 key(live.paused) {
-                    Meter("Вход", live.peak, stereo = live.stereo?.input)
+                    Meter("Вход", live.peak, live.take.frames, stereo = live.stereo?.input)
                     Spacer(Modifier.height(2.dp))
-                    Meter("Выход", live.out, stereo = live.stereo?.output)
+                    Meter("Выход", live.out, live.take.frames, stereo = live.stereo?.output)
                 }
             } else {
                 Ribbon(graph)
@@ -440,7 +440,7 @@ private fun ActionTile(icon: String, label: String, large: Boolean, source: Muta
     }
 }
 @Composable
-fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier, stereo: ChannelPeaks? = null) {
+fun Meter(label: String, amplitude: Float, frame: Long, modifier: Modifier = Modifier, stereo: ChannelPeaks? = null) {
     val roomy = LocalDensity.current.fontScale > 1.25f
     Row(modifier.fillMaxWidth().background(Color(0xff292138), RoundedCornerShape(8.dp))
         .padding(horizontal = 4.dp, vertical = 3.dp),
@@ -448,21 +448,22 @@ fun Meter(label: String, amplitude: Float, modifier: Modifier = Modifier, stereo
         Text(label, Modifier.width(if (roomy) 62.dp else 45.dp).clearAndSetSemantics {},
             color = Color(0xffe6dcf8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Column(Modifier.weight(1f)) {
-            if (stereo == null) MeterLine(label, amplitude, roomy)
+            if (stereo == null) MeterLine(label, amplitude, frame, roomy)
             else {
-                MeterLine("$label, левый", stereo.left, roomy, "L")
-                MeterLine("$label, правый", stereo.right, roomy, "R")
+                MeterLine("$label, левый", stereo.left, frame, roomy, "L")
+                MeterLine("$label, правый", stereo.right, frame, roomy, "R")
             }
         }
     }
 }
 
 @Composable
-private fun MeterLine(label: String, amplitude: Float, roomy: Boolean, channel: String = "") {
+private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boolean, channel: String = "") {
     val level = db(amplitude)
     val hold = remember(label) { PeakHold() }
     var held by remember(label) { mutableFloatStateOf(level) }
-    LaunchedEffect(level) {
+    // Consecutive identical peaks (including clipping) refresh the hold until the last block.
+    LaunchedEffect(label, frame, level) {
         do {
             held = hold.update(android.os.SystemClock.elapsedRealtime(), level)
             if (held <= level) break
@@ -510,7 +511,7 @@ private fun MeterLine(label: String, amplitude: Float, roomy: Boolean, channel: 
             val v = overview?.peak(i) ?: points.getOrNull(start + i) ?: 0f
             val h=max(1.dp.toPx(),mid*.94f*(v/full).coerceIn(0f,1f).pow(if(live).32f else .62f))
             val x=(i+.5f)*dx
-            val color=when{v>=.998f->Coral;v>.7f->Color(0xffffd39c);v==0f->Color(0xff6c627c);position!=null&&i<n*position->Mint;else->Lilac}
+            val color=when{v>=INPUT_PEAK->Coral;v>.7f->Color(0xffffd39c);v==0f->Color(0xff6c627c);position!=null&&i<n*position->Mint;else->Lilac}
             drawLine(color,Offset(x,mid-h),Offset(x,mid+h),dx*.61f,StrokeCap.Round)
         }
         if(end>0 && size.width >= 4f)marks.forEach{m->
