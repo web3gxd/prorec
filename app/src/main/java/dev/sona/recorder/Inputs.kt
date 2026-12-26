@@ -164,8 +164,10 @@ internal class Mic(private val context: Context, private val config: Config) : C
             else -> ""
         }
         val src = sourceName(active?.audioSource ?: r.audioSource)
+        val bufferMs = r.bufferSizeInFrames * 1000L / r.sampleRate
         info = "Устройство · " + (active?.format?.describe() ?: "нет данных") +
             "\nПриложение · " + r.format.describe() + "\nИсточник · $src" +
+            "\nБуфер AudioRecord · $bufferMs мс" +
             "\nUNPROCESSED · " + (if (raw) "поддерживается" else "не заявлен")
     }
 

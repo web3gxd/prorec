@@ -191,9 +191,21 @@ class CaptureSignalTest {
     }
 
     @Test fun recordingBuffersLeaveHeadroomAndAlwaysIncludeTheDeviceMinimum() {
-        assertArrayEquals(intArrayOf(768000, 384000, 96000), captureBuffers(192000, 4096))
-        assertArrayEquals(intArrayOf(3072000, 1536000, 384000), captureBuffers(768000, 4096))
-        assertArrayEquals(intArrayOf(768000, 400000), captureBuffers(192000, 200000))
+        assertArrayEquals(intArrayOf(2304000, 1536000, 768000, 384000, 192000, 96000), captureBuffers(192000, 4096))
+        assertArrayEquals(intArrayOf(3072000, 1536000, 768000, 384000), captureBuffers(768000, 4096))
+        assertArrayEquals(intArrayOf(2304000, 1536000, 768000, 400000), captureBuffers(192000, 200000))
+    }
+
+    @Test fun bufferChoicesCoverBothPcmEncodingsAndAllInputLayouts() {
+        for (rate in listOf(44100, 48000, 96000)) for (channels in 1..2) for (bytes in listOf(2, 4)) {
+            val perSecond = rate * channels * bytes
+            val capacities = captureBuffers(perSecond, 4096).toList()
+            assertTrue(capacities.zipWithNext().all { (a, b) -> a > b })
+            assertTrue(capacities.all { it in 8192..4 * 1024 * 1024 && it % (channels * bytes) == 0 })
+            assertTrue(capacities.containsAll(listOf(4 * perSecond, 2 * perSecond, perSecond, perSecond / 2)))
+            if (perSecond <= 192000) assertEquals(12 * perSecond, capacities.first())
+            assertEquals(listOf(5000000), captureBuffers(perSecond, 2500000).toList())
+        }
     }
 
     @Test fun sixHoursAt96kWithClockDriftDoNotAccumulateFalseGaps() {

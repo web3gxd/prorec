@@ -179,9 +179,13 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
 }
 
 /** Keep reads short. A large AudioRecord buffer buys time when the client cannot run. */
-internal fun captureBuffers(bytesPerSecond: Int, minimum: Int) =
-    listOf(bytesPerSecond * 4, bytesPerSecond * 2, bytesPerSecond / 2)
+internal fun captureBuffers(bytesPerSecond: Int, minimum: Int): IntArray {
+    // Audio servers impose different shared-memory limits. Try longer margins for
+    // common rates first, and always leave the shorter driver-compatible options.
+    val sizes = listOf(12, 8, 4, 2, 1).map { it * bytesPerSecond } + (bytesPerSecond / 2)
+    return sizes.filter { it <= 4 * 1024 * 1024 }
         .map { maxOf(minimum * 2, it) }.distinct().toIntArray()
+}
 
 /** Compare successive drained buffers, so a backlog and long-term clock drift are not gaps. */
 internal class CaptureClock(private val rate: Int) {

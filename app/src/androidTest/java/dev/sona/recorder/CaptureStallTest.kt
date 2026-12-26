@@ -10,7 +10,7 @@ import org.junit.Test
 
 /** Optional stress test on a dedicated device. Like CaptureTest it uses the mic and never plays audio. */
 class CaptureStallTest {
-    @Test fun delayedReaderRecoversTwoAndAHalfSecondsWithoutWritingAudio() {
+    @Test fun delayedReaderRecoversBufferedAudioWithoutWritingFiles() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -20,10 +20,15 @@ class CaptureStallTest {
         )
         try {
             instrumentation.waitForIdleSync()
-            val config = Config(rate = 48_000, channels = 1)
+            val options = InstrumentationRegistry.getArguments()
+            val delayMs = options.getString("stallMs")?.toLong() ?: 2500L
+            require(delayMs in 2500L..12000L)
+            val channels = options.getString("stallChannels")?.toInt() ?: 1
+            require(channels in 1..2)
+            val config = Config(rate = 48_000, channels = channels)
             Mic(context, config).use { mic ->
                 mic.start()
-                val block = FloatArray(config.rate / 100)
+                val block = FloatArray(config.rate / 100 * channels)
                 fun drain(): Long {
                     var frames = 0L
                     val deadline = SystemClock.elapsedRealtime() + 2000L
@@ -31,20 +36,21 @@ class CaptureStallTest {
                         val n = mic.read(block)
                         check(n >= 0)
                         if (n == 0) return frames
-                        frames += n
+                        check(n % channels == 0)
+                        frames += n / channels
                         check(SystemClock.elapsedRealtime() < deadline)
                     }
                 }
                 Thread.sleep(500)
                 check(drain() > 0)
                 val start = SystemClock.elapsedRealtime()
-                Thread.sleep(2500)
+                Thread.sleep(delayMs)
                 val stalled = SystemClock.elapsedRealtime() - start
                 val captured = drain() * 1000 / config.rate
                 instrumentation.sendStatus(2, Bundle().apply {
-                    putString("stream", "\nPROREC_STALL delayMs=$stalled capturedMs=$captured\n")
+                    putString("stream", "\nPROREC_STALL channels=$channels delayMs=$stalled capturedMs=$captured\n")
                 })
-                check(captured >= 2400) { "Saved only $captured ms after a $stalled ms reader stall" }
+                check(captured >= delayMs - 100) { "Saved only $captured ms after a $stalled ms reader stall" }
             }
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
