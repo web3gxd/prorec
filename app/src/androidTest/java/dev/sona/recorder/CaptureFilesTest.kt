@@ -28,6 +28,29 @@ class CaptureFilesTest {
 
     private val source = ByteArray(4096 * 8) { byteArrayOf(0, 0, 0, 62, 0, 0, 0, -66)[it % 8] }
 
+    @Test fun aLongTailSinceTheLastWaveformSnapshotSurvivesProcessDeath() = sandbox { ctx ->
+        val rate = 96000
+        val frames = rate * 31L + 1
+        val first = Store.newTake(Config(rate = rate, channels = 2)).copy(
+            frames = rate.toLong(), peaks = List(10) { .125f },
+            marks = listOf(Mark(9, "Первый", "note")), gains = listOf(Gain(2, 1f))
+        )
+        Store.checkpoint(ctx, first)
+        Store.openCapture(ctx, first).use { output ->
+            repeat(rate / 4096) { output.write(source) }
+            output.write(source, 0, rate % 4096 * 8)
+            output.channel.position(94 + (frames - 1) * 8)
+            output.write(byteArrayOf(0, 0, 0, 0, 0, 0, 64, -65)) // 0, -0.75
+            output.fd.sync()
+        }
+        Store.recover(ctx)
+        val recovered = Store.list(ctx).single { it.id == first.id }
+        assertEquals(frames, recovered.frames)
+        assertEquals(first.marks, recovered.marks)
+        assertEquals(first.gains, recovered.gains)
+        assertEquals(List(10) { .125f } + List(300) { 0f } + .75f, recovered.peaks)
+    }
+
     @Test fun recoveredWaveformFollowsOnlyTheCompleteFramesOnDisk() = sandbox { ctx ->
         for (format in listOf("WAV32", "WAV24")) for (remembered in listOf(0, 5139, 17001)) {
             val take = Store.newTake(Config(channels = 2, format = format))

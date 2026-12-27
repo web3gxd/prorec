@@ -48,11 +48,12 @@ class Capture : Service() {
             } else if (intent != null && !stopping) {
                 val captured = Session.latestFrame
                 intent.putExtra("boundary", captured)
-                if (intent.action == "stop") startSaving()
                 if (intent.action == "mark" && !intent.hasExtra("frame")) {
                     intent.putExtra("frame", captured)
                 }
+                // The worker needs the tap boundary before a slow notification binder call.
                 commands.offer(intent)
+                if (intent.action == "stop") startSaving()
             }
         } else if (intent?.action == "start" && !Session.busy.value) {
             Session.starting.value = true
@@ -90,9 +91,11 @@ class Capture : Service() {
 
     override fun onDestroy() {
         destroyed = true
-        if (running) startSaving()
+        if (running) {
+            commands.offer(Intent("stop").putExtra("boundary", Session.latestFrame))
+            startSaving()
+        }
         Session.starting.value = false
-        commands.offer(Intent("stop").putExtra("boundary", Session.latestFrame))
         super.onDestroy()
     }
 
@@ -222,7 +225,7 @@ class Capture : Service() {
         private val loss = InputLoss()
         private var routeId = 0
         private var wasMuted = false
-        private var lowSpace = false
+        private var spaceWarning: String? = null
         private var lastData = 0L
         private var gapUntil = 0L
         private var invalidUntil = 0L
@@ -380,11 +383,11 @@ class Capture : Service() {
                 paused -> resumeError
                 loss.active -> "Нет сигнала · восстанавливаем вход"
                 mic.muted -> mic.warning
-                lowSpace -> "Заканчивается место на телефоне"
                 take.frames < invalidUntil -> "Сбой входа · неверные отсчёты заменены тишиной"
                 take.frames < clippedUntil -> "Перегруз на входе · снизь уровень на микрофоне"
                 take.frames < outputClippedUntil -> "Пик выше 0 dBFS · снизь усиление"
                 take.frames < gapUntil -> "Возможный пропуск · метка добавлена"
+                spaceWarning != null -> spaceWarning.orEmpty()
                 mic.warning.isNotEmpty() -> mic.warning
                 quiet.active -> "Тишина"
                 processor == null -> "Ошибка обработки · пишется оригинал"
@@ -413,6 +416,7 @@ class Capture : Service() {
 
         fun record() {
             val journal = Executors.newSingleThreadExecutor()
+            val schedule = CaptureJournal()
             try {
                 val path = filesDir.absolutePath
                 val disk = StatFs(path)
@@ -497,21 +501,21 @@ class Capture : Service() {
                             }
                             if (now >= nextSpace) {
                                 disk.restat(path)
-                                // WAV32 is finalized in place. Other formats still need a full-sized fallback.
-                                val reserve = if (config.format == "WAV32") 0L else signal.frames * channels * 4
-                                val free = disk.availableBytes - reserve
-                                lowSpace = free < 128L * 1024 * 1024
-                                check(free > 16L * 1024 * 1024) { "Запись остановлена. Заканчивается место" }
+                                val space = CaptureSpace(config, disk.availableBytes, signal.frames)
+                                spaceWarning = space.warning
+                                check(space.canContinue) { "Запись остановлена. Заканчивается место" }
                                 nextSpace = now + 3000
                             }
                             if (saveNow) nextSave = 0
                             if (now >= nextSave && pending?.isDone != false) {
                                 pending?.get()
-                                snapshot()
-                                val state = take
+                                val state = if (schedule.needsSnapshot(take, now, saveNow)) {
+                                    snapshot()
+                                    take
+                                } else null
                                 pending = journal.submit {
                                     output.fd.sync()
-                                    Store.checkpoint(this@Capture, state)
+                                    if (state != null) Store.checkpoint(this@Capture, state)
                                 }
                                 nextSave = now + 3000
                             }

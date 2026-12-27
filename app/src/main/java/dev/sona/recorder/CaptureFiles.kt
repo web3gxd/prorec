@@ -9,6 +9,20 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+/** The service still flushes audio every three seconds. Only the recoverable overview can wait. */
+internal class CaptureJournal {
+    private var metadata: Take? = null
+    private var nextOverview = 0L
+
+    fun needsSnapshot(take: Take, now: Long, force: Boolean = false): Boolean {
+        val current = take.copy(frames = 0L, peaks = emptyList())
+        if (!force && now < nextOverview && current == metadata) return false
+        metadata = current
+        nextOverview = now + 30_000L
+        return true
+    }
+}
+
 /** Only the capture service, or recovery before the first capture, owns this directory. */
 internal class CaptureFiles(private val dir: File) {
     val raw = File(dir, "capture.f32")
