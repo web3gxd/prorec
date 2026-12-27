@@ -25,6 +25,65 @@ class TakeStreamTest {
         return file to pcm
     }
 
+    private fun constantWave(rate: Int, pcm: FloatArray): File = folder.newFile().also { f ->
+        f.outputStream().use { out ->
+            out.write(AudioFiles.waveCaptureHeader(rate, 1, pcm.size.toLong()))
+            val bytes = ByteBuffer.allocate(pcm.size * 4).order(LITTLE_ENDIAN)
+            bytes.asFloatBuffer().put(pcm)
+            out.write(bytes.array())
+        }
+    }
+
+    @Test fun twoValidPositiveGainsAreNotSilentlyClamped() {
+        val pcm = FloatArray(48000) { .001f }
+        val file = constantWave(48000, pcm)
+        val t = Take("1234567890", "Mix", Config(gain = 12f, protect = false),
+            pcm.size.toLong(), offset = 24f, gains = listOf(Gain(0, 12f), Gain(24000, 24f)))
+        for (enabled in listOf(true, false)) {
+            TakeStream(file, t.copy(originalGain = enabled), true).use { stream ->
+                val out = FloatArray(pcm.size)
+                assertEquals(out.size, stream.read(out))
+                assertEquals(.001 * amplitude(if (enabled) 36.0 else 24.0), out[0].toDouble(), 1e-6)
+                assertEquals(.001 * amplitude(if (enabled) 48.0 else 24.0), out.last().toDouble(), 1e-6)
+            }
+        }
+    }
+
+    @Test fun seekingBetweenRmsWindowsPreservesTheirPhase() {
+        for (rate in listOf(44100, 48000)) {
+            val block = rate / 100
+            val pcm = FloatArray(rate * 21) { if ((it / block) % 2 == 0) .005f else 0f }
+            val file = constantWave(rate, pcm)
+            val preset = factoryPresets.first { it.name == "Диалог" }
+            val t = Take("1234567890", "Mix", Config(rate = rate, recipe = preset), pcm.size.toLong())
+            Processor(rate, 1, preset).process(pcm, pcm.size, 0f, true)
+            val start = rate * 20 + block / 2
+            val out = FloatArray(block * 5)
+            TakeStream(file, t, true).use { stream ->
+                stream.seek(start.toLong())
+                assertEquals(out.size, stream.read(out))
+                assertArrayEquals(pcm.copyOfRange(start, start + out.size), out, 1e-6f)
+            }
+        }
+    }
+
+    @Test fun aJumpAfterAHotIntroDoesNotRaiseTheMixBySeventeenDb() {
+        val rate = 48000
+        val pcm = FloatArray(rate * 21) { if (it < rate * 2) .7f else .061f }
+        val file = constantWave(rate, pcm)
+        val config = Config(gain = 24f)
+        val t = Take("1234567890", "Mix", config, pcm.size.toLong())
+        Processor(rate, 1, config.recipe).process(pcm, pcm.size, 24f, true)
+        val start = rate * 20
+        val out = FloatArray(1024)
+        TakeStream(file, t, true).use { stream ->
+            stream.seek(start.toLong())
+            assertEquals(out.size, stream.read(out))
+            assertTrue(out[0] > .8f)
+            assertArrayEquals(pcm.copyOfRange(start, start + out.size), out, 1e-5f)
+        }
+    }
+
     @Test fun automationIsSampleAccurateForAllPresetsAndBlockSizes() {
         val frames = 17117
         for (channels in 1..2) {

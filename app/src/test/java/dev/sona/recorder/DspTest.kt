@@ -5,6 +5,37 @@ import org.junit.Test
 import kotlin.math.*
 
 class DspTest {
+    @Test fun repeatedOverloadsUseASlidingSecondAcrossTheFirstHitBoundary() {
+        for (rate in listOf(44100, 48000, 96000)) {
+            val p = Processor(rate, 1, Recipe())
+            val data = FloatArray(rate * 2)
+            for (ms in listOf(0, 900, 1050, 1200)) data[ms * rate / 1000] = 1f
+            p.process(data, data.size, 0f, true)
+            assertEquals(-3f, p.autoDb, .01f)
+        }
+    }
+
+    @Test fun aThirdHitCannotBeReusedInTheNextTrimStep() {
+        val p = Processor(48000, 1, Recipe())
+        val data = FloatArray(48000)
+        for (ms in listOf(0, 100, 200, 300, 400)) data[ms * 48] = 2f
+        p.process(data, data.size, 0f, true)
+        assertEquals(-3f, p.autoDb, .01f)
+    }
+
+    @Test fun aQuieterSectionReleasesOnlyTheStepsItNoLongerNeeds() {
+        val p = Processor(8000, 1, Recipe())
+        val data = FloatArray(8000)
+        repeat(3) { data.fill(10f); p.process(data, data.size, 0f, true) }
+        assertEquals(-18f, p.autoDb, .02f)
+        repeat(9) { data.fill(1.1f); p.process(data, data.size, 0f, true) }
+        assertEquals(-18f, p.autoDb, .02f)
+        repeat(8) { data.fill(1.1f); p.process(data, data.size, 0f, true) }
+        assertEquals(-3f, p.autoDb, .02f)
+        repeat(17) { data.fill(.97f); p.process(data, data.size, 0f, true) }
+        assertEquals(0f, p.autoDb, .02f)
+    }
+
     @Test fun exactInputAcceptsRussianAndAsciiDecimalsWithoutRounding() {
         fun db(text: String) = parseParameter(text, -24f, 18f, .5f)
         assertEquals(-12.5f, db(" −12,50 ")!!, 0f)

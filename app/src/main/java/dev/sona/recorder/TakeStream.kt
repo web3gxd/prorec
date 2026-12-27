@@ -26,7 +26,9 @@ internal class TakeStream(source: File, private val take: Take, mix: Boolean) : 
         require(frame in 0..take.frames)
         if (frame == position) return true
         val warmup = if (processed && frame != take.frames) config.rate * 15L else 0L
-        val start = (frame - warmup).coerceAtLeast(0)
+        // Keep 10 ms RMS windows on the recording grid, including at a half-window seek.
+        val rawStart = (frame - warmup).coerceAtLeast(0)
+        val start = if (warmup == 0L) frame else rawStart - rawStart % (config.rate / 100)
         if (position !in start..frame) {
             reader.seek(start)
             position = start
@@ -62,7 +64,7 @@ internal class TakeStream(source: File, private val take: Take, mix: Boolean) : 
             val count = frames * channels
             val target = if (offset == 0) samples else scratch
             if (offset != 0) samples.copyInto(target, 0, offset, offset + count)
-            processor.process(target, count, (db + take.offset).coerceIn(-60f, 36f), config.protect)
+            processor.process(target, count, db + take.offset, config.protect)
             if (offset != 0) target.copyInto(samples, offset, 0, count)
             offset += count
             position += frames

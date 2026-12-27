@@ -208,42 +208,44 @@ class Processor(private val rate: Int, private val channels: Int, private val re
     private val trimSpeed = smooth(5.0)
     private var trim = Double.NaN
     private var frame = 0L
-    private var lastHit = -rate.toLong()
-    private var lastUnsafe = 0L
-    private var windowStart = -rate.toLong()
-    private var hits = 0
-    private var targetDb = 0
-    private var autoTarget = 1.0
+    private var nextHit = 0L
+    private var previousHit = -rate.toLong()
+    private var olderHit = -rate.toLong()
+    private val steps = DoubleArray(7) { amplitude(-3.0 * it) }
+    private val unsafe = LongArray(steps.size - 1) { -rate * 10L }
+    private var attenuation = 0
     private var correction = 1.0
     private val easeDown = smooth(20.0)
     private val easeUp = smooth(900.0)
 
     val autoDb: Float get() = db(correction).coerceAtMost(0.0).toFloat()
 
-    // A single transient only engages the sample-peak limiter. Repeated overloads
-    // trim the processed signal, with a slow return after ten seconds free of overload.
+    // Each 3 dB step has its own recovery clock. A quieter passage can still need
+    // one step without justifying another ten seconds at the full 18 dB cut.
     private fun protectPeak(peak: Double) {
-        // Measure the untrimmed peak as well. A loud scene may only look safe
-        // because correction is still active; releasing it would cause pumping.
-        if (peak >= .95) lastUnsafe = frame
-        // A positive full-scale PCM16 sample is 32767 / 32768, just below unity.
-        if (peak * correction >= .999 && frame - lastHit >= rate / 10) {
-            lastHit = frame
-            if (frame - windowStart >= rate) {
-                windowStart = frame
-                hits = 0
+        if (peak >= .999) {
+            for (step in 0 until attenuation) {
+                if (peak * steps[step] < .999) break
+                unsafe[step] = frame
             }
-            if (++hits >= 3) {
-                targetDb = max(targetDb - 3, -18)
-                autoTarget = amplitude(targetDb.toDouble())
-                hits = 0
+            if (peak * correction >= .999 && frame >= nextHit) {
+                nextHit = frame + rate / 10
+                if (frame - olderHit < rate) {
+                    if (attenuation < unsafe.size) {
+                        unsafe[attenuation] = frame
+                        attenuation++
+                    }
+                    previousHit = -rate.toLong()
+                    olderHit = previousHit
+                } else {
+                    olderHit = previousHit
+                    previousHit = frame
+                }
             }
         }
-        if (targetDb < 0 && frame - lastUnsafe >= rate * 10L) {
-            targetDb = 0
-            autoTarget = 1.0
-        }
-        correction += (autoTarget - correction) * if (autoTarget < correction) easeDown else easeUp
+        while (attenuation > 0 && frame - unsafe[attenuation - 1] >= rate * 10L) attenuation--
+        val target = steps[attenuation]
+        correction += (target - correction) * if (target < correction) easeDown else easeUp
     }
 
     // A linked envelope keeps the stereo image stable. A null effect is the automatic
@@ -296,10 +298,11 @@ class Processor(private val rate: Int, private val channels: Int, private val re
         val desired = amplitude(if (gainDb.isFinite()) gainDb.coerceIn(-100f, 60f).toDouble() else 0.0)
         if (!trim.isFinite()) trim = desired
         if (!protect) {
-            targetDb = 0
-            hits = 0
+            attenuation = 0
+            previousHit = -rate.toLong()
+            olderHit = previousHit
+            nextHit = 0
             correction = 1.0
-            autoTarget = 1.0
         }
         for (i in 0 until count) {
             if (!samples[i].isFinite()) samples[i] = 0f
