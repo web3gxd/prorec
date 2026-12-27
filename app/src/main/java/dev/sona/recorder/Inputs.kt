@@ -113,28 +113,30 @@ internal class Mic(private val context: Context, private val config: Config) : C
                 // This is headroom for scheduling/storage stalls. Reads still request only 10 ms.
                 val perSecond = config.rate * bytes * config.channels
                 val builder = AudioRecord.Builder().setAudioSource(src).setAudioFormat(format)
-                var accepted: AudioRecord? = null
+                // Android 10 can hold both the old and new tracks in a 2 MiB heap.
+                val budget = if (Build.VERSION.SDK_INT <= 29 && device != null)
+                    maxOf(1024 * 1024, min * 2) else Int.MAX_VALUE
                 for (capacity in captureBuffers(perSecond, min)) {
+                    if (capacity > budget) continue
                     try {
-                        accepted = builder.setBufferSizeInBytes(capacity).build()
-                        break
-                    } catch (_: UnsupportedOperationException) {
-                        // Some audio servers have a smaller shared-memory budget per track.
-                    } catch (_: IllegalArgumentException) {
-                        // Drivers may reject a particular buffer size before opening the input.
+                        val r = builder.setBufferSizeInBytes(capacity).build()
+                        recorder = r
+                        attempts = 0
+                        requestedId = 0
+                        if (device != null) prefer(r, device)
+                        // A preferred route can require a second track when startRecording runs.
+                        // A successful build alone doesn't prove the shared memory is sufficient.
+                        r.startRecording()
+                        check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                        check(r.sampleRate == config.rate && r.channelCount == config.channels)
+                        shorts = if (bytes == 2) ShortArray(config.rate / 100 * config.channels) else null
+                        refresh()
+                        return
+                    } catch (e: RuntimeException) {
+                        close()
+                        if (e is SecurityException) throw e
                     }
                 }
-                val r = accepted ?: continue
-                recorder = r
-                attempts = 0
-                requestedId = 0
-                if (device != null) prefer(r, device)
-                r.startRecording()
-                check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-                check(r.sampleRate == config.rate && r.channelCount == config.channels)
-                shorts = if (bytes == 2) ShortArray(config.rate / 100 * config.channels) else null
-                refresh()
-                return
             } catch (e: RuntimeException) {
                 close()
                 if (e is SecurityException) throw e

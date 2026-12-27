@@ -182,7 +182,7 @@ internal class CaptureSignal(private val rate: Int, private val channels: Int) {
 internal fun captureBuffers(bytesPerSecond: Int, minimum: Int): IntArray {
     // Audio servers impose different shared-memory limits. Try longer margins for
     // common rates first, and always leave the shorter driver-compatible options.
-    val sizes = listOf(12, 8, 4, 2, 1).map { it * bytesPerSecond } + (bytesPerSecond / 2)
+    val sizes = listOf(12, 10, 8, 5, 4, 2, 1).map { it * bytesPerSecond } + (bytesPerSecond / 2)
     return sizes.filter { it <= 4 * 1024 * 1024 }
         .map { maxOf(minimum * 2, it) }.distinct().toIntArray()
 }

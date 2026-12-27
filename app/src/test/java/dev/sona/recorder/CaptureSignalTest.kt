@@ -190,10 +190,21 @@ class CaptureSignalTest {
         assertEquals(0L, clock.drained(6_000, 88_320L))
     }
 
+    @Test fun smallAudioServersStillGetTheLongestBufferTheyCanStart() {
+        for (rate in listOf(44100, 48000)) {
+            val mono = rate * 4
+            val stereo = mono * 2
+            val shared = 2 * 1024 * 1024
+            assertEquals(10 * mono, captureBuffers(mono, 4096).first { it < shared })
+            assertEquals(5 * stereo, captureBuffers(stereo, 4096).first { it < shared })
+            assertEquals(5 * mono, captureBuffers(mono, 4096).first { it < shared / 2 })
+        }
+    }
+
     @Test fun recordingBuffersLeaveHeadroomAndAlwaysIncludeTheDeviceMinimum() {
-        assertArrayEquals(intArrayOf(2304000, 1536000, 768000, 384000, 192000, 96000), captureBuffers(192000, 4096))
-        assertArrayEquals(intArrayOf(3072000, 1536000, 768000, 384000), captureBuffers(768000, 4096))
-        assertArrayEquals(intArrayOf(2304000, 1536000, 768000, 400000), captureBuffers(192000, 200000))
+        assertArrayEquals(intArrayOf(2304000, 1920000, 1536000, 960000, 768000, 384000, 192000, 96000), captureBuffers(192000, 4096))
+        assertArrayEquals(intArrayOf(3840000, 3072000, 1536000, 768000, 384000), captureBuffers(768000, 4096))
+        assertArrayEquals(intArrayOf(2304000, 1920000, 1536000, 960000, 768000, 400000), captureBuffers(192000, 200000))
     }
 
     @Test fun bufferChoicesCoverBothPcmEncodingsAndAllInputLayouts() {
