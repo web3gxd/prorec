@@ -19,7 +19,9 @@ internal fun pathDescription(client: String, active: String?, effects: List<Stri
     return "Источник · $source\nЭффекты Android · $processing"
 }
 
-internal class InputSelection(private val id: Int, name: String) {
+internal class InputSelection(
+    private val id: Int, name: String, private val duplicateAtSelection: Boolean = false
+) {
     var label = name
         private set
     var ambiguous = false
@@ -36,7 +38,9 @@ internal class InputSelection(private val id: Int, name: String) {
                 (if (label.isBlank()) port.id == id else port.label == label)
         }
         // Never borrow a second receiver that was already present when the first one was selected.
-        val eligible = matches.filterNot { it.id in others }
+        // Across Activity/service restarts there is no session address to distinguish two twins.
+        val eligible = matches.filter { it.id !in others &&
+            (previous != null || !duplicateAtSelection || it.id == id) }
         val port = eligible.find { it.id == (previous?.id ?: id) }
             ?: eligible.singleOrNull { it.address.isNotBlank() && it.address == previous?.address }
             ?: eligible.singleOrNull()

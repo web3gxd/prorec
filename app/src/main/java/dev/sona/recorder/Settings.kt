@@ -106,13 +106,15 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
         audio.registerAudioDeviceCallback(callback, null)
         onDispose { audio.unregisterAudioDeviceCallback(callback) }
     }
-    val selection = remember(c.deviceId, c.deviceName) { InputSelection(c.deviceId, c.deviceName) }
+    val selection = remember(c.deviceId, c.deviceName, c.duplicateDeviceName) {
+        InputSelection(c.deviceId, c.deviceName, c.duplicateDeviceName)
+    }
     val selected = remember(selection, devices) { selection.select(devices.map { it.asPort() }) }
     val groups = remember(devices) { devices.groupBy { inputLabel(it) } }
     Label("Устройство")
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Choice("Автоматически", "Вход выбирает Android", c.deviceId == 0) {
-            change(c.copy(deviceId = 0, deviceName = ""))
+            change(c.copy(deviceId = 0, deviceName = "", duplicateDeviceName = false))
         }
         devices.forEach { device ->
             val name = inputLabel(device)
@@ -125,7 +127,7 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
                 else -> "Внешний микрофон"
             }
             Choice(title, detail, selected == device.id) {
-                change(c.copy(deviceId = device.id, deviceName = name))
+                change(c.copy(deviceId = device.id, deviceName = name, duplicateDeviceName = peers.size > 1))
             }
         }
     }

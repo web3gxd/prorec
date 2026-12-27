@@ -67,7 +67,7 @@ private fun AudioFormat.describe(): String {
 internal class Mic(private val context: Context, private val config: Config) : Closeable {
     private val raw = context.getSystemService(AudioManager::class.java)!!
         .getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED).toBoolean()
-    private val selection = InputSelection(config.deviceId, config.deviceName)
+    private val selection = InputSelection(config.deviceId, config.deviceName, config.duplicateDeviceName)
     private var fallback = false
     private var recorder: AudioRecord? = null
     private var shorts: ShortArray? = null

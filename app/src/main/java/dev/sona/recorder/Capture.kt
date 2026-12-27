@@ -219,7 +219,7 @@ class Capture : Service() {
         private var clippedUntil = 0L
         private var outputClippedUntil = 0L
         private val quiet = QuietDetector(rate, channels)
-        private var lostSince = 0L
+        private val loss = InputLoss()
         private var routeId = 0
         private var wasMuted = false
         private var lowSpace = false
@@ -283,7 +283,7 @@ class Capture : Service() {
                     clippedUntil = 0
                     outputClippedUntil = 0
                     invalidUntil = 0
-                    lostSince = 0
+                    loss.end(elapsedRealtime())
                 }
                 "mark" -> {
                     val kind = intent.getStringExtra("kind") ?: "note"
@@ -337,10 +337,7 @@ class Capture : Service() {
         private fun write(output: FileOutputStream, n: Int, now: Long): Boolean {
             var saveNow = false
             check(n % channels == 0) { "Неполный аудиокадр" }
-            if (lostSince != 0L) {
-                mark("Вход восстановлен · возможный пропуск ${now - lostSince} мс")
-                lostSince = 0
-            }
+            if (loss.active) mark("Вход восстановлен · возможный пропуск ${loss.end(now)} мс")
             lastData = now
             // NaN or infinity from a driver must not poison the filters or the rest of the take.
             val bad = replaceInvalidSamples(samples, n)
@@ -374,7 +371,7 @@ class Capture : Service() {
             take = take.copy(frames = signal.frames)
             val message = when {
                 paused -> resumeError
-                lostSince != 0L -> "Нет сигнала · восстанавливаем вход"
+                loss.active -> "Нет сигнала · восстанавливаем вход"
                 mic.muted -> mic.warning
                 lowSpace -> "Заканчивается место на телефоне"
                 take.frames < invalidUntil -> "Сбой входа · неверные отсчёты заменены тишиной"
@@ -399,7 +396,7 @@ class Capture : Service() {
                 noticePaused = paused
                 noticeText = text
                 noticeMarks = manualMarks
-                updateNotification(paused, take.millis, text = text, waiting = lostSince != 0L, marks = manualMarks)
+                updateNotification(paused, take.millis, text = text, waiting = loss.active, marks = manualMarks)
             }
         }
 
@@ -472,18 +469,17 @@ class Capture : Service() {
                             if (n > 0) {
                                 if (write(output, n, now)) saveNow = true
                             } else if (n < 0 || now - lastData > 1500) {
-                                if (lostSince == 0L) {
-                                    lostSince = lastData
+                                if (loss.begin(now, lastData)) {
                                     mark("Потеря входа")
                                     saveNow = true
                                     publish()
                                 }
                                 mic.close()
-                                check(now - lostSince < 8000) { "Микрофон недоступен. Запись остановлена" }
+                                check(!loss.expired(now)) { "Микрофон недоступен. Запись остановлена" }
                                 Thread.sleep(150)
                                 if (!stopping) runCatching { openInput() }.onFailure { if (it is SecurityException) throw it }
                             } else {
-                                if (lostSince == 0L && signal.frames > 0) {
+                                if (!loss.active && signal.frames > 0) {
                                     val gap = clock.drained(lastData, signal.frames)
                                     if (gap > 0) {
                                         mark("Возможный пропуск около $gap мс", clock.gapFrame)

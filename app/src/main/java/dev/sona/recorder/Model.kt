@@ -9,16 +9,17 @@ data class Config(
     val rate:Int=48000, val channels:Int=1, val format:String="WAV32", val deviceId:Int=0,
     val source:Int=MediaRecorder.AudioSource.UNPROCESSED, val protect:Boolean=true,
     val recipe:Recipe=factoryPresets.first(), val gain:Float=0f, val folder:String="",
-    val deviceName:String=""
+    val deviceName:String="", val duplicateDeviceName:Boolean=false
 ) {
     fun json()=JSONObject().put("rate",rate).put("channels",channels).put("format",format)
         .put("deviceId",deviceId).put("source",source).put("protect",protect).put("recipe",recipe.json())
         .put("gain",gain.toDouble()).put("folder",folder).put("deviceName",deviceName)
+        .put("duplicateDeviceName",duplicateDeviceName)
     companion object {
         fun parse(o:JSONObject) = Config(o.getInt("rate"),o.getInt("channels"),o.getString("format"),
             o.optInt("deviceId"),o.optInt("source",9),o.optBoolean("protect",true),
             Recipe.parse(o.getJSONObject("recipe")),o.optDouble("gain",0.0).toFloat(),
-            o.optString("folder"),o.optString("deviceName")).also {
+            o.optString("folder"),o.optString("deviceName"),o.optBoolean("duplicateDeviceName")).also {
                 require(it.rate in 8000..192000 && it.channels in 1..2 && it.format in formats)
                 require(it.gain in -24f..24f)
             }

@@ -222,6 +222,28 @@ internal class CaptureClock(private val rate: Int) {
     }
 }
 
+/** Retry from detection even when a stalled reader only noticed the disconnect much later. */
+internal class InputLoss {
+    private var detected = -1L
+    private var lastData = 0L
+    val active: Boolean get() = detected >= 0
+
+    fun begin(now: Long, last: Long): Boolean {
+        if (active) return false
+        detected = now
+        lastData = last
+        return true
+    }
+
+    fun expired(now: Long) = active && now - detected >= 8000
+
+    fun end(now: Long): Long {
+        val lost = if (active) now - lastData else 0
+        detected = -1
+        return lost
+    }
+}
+
 /** Single main-thread producer. The worker claims a slot by clearing it atomically. */
 internal class CaptureCommands<T : Any>(private val action: (T) -> String?) {
     private val queue = LinkedBlockingQueue<AtomicReference<T?>>()

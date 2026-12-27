@@ -19,6 +19,35 @@ class InputSelectionTest {
     private val usb = InputPort(28, 11, "USB · Приёмник", "card=1")
     private val twin = usb.copy(id = 29, address = "card=2")
 
+    @Test fun aKnownDuplicateNameMustNotSilentlySelectTheRemainingReceiverBeforeStart() {
+        val first = InputSelection(usb.id, usb.label, true)
+        assertNull(first.select(listOf(twin, builtIn)))
+        assertTrue(first.ambiguous)
+        assertEquals(usb.id, first.select(listOf(usb, twin, builtIn)))
+        assertFalse(first.ambiguous)
+        assertNull(first.select(listOf(twin, builtIn)))
+        assertEquals(67, first.select(listOf(twin, usb.copy(id = 67))))
+        val restart = InputSelection(usb.id, usb.label, true)
+        assertNull(restart.select(listOf(twin)))
+        assertTrue(restart.ambiguous)
+    }
+
+    @Test fun recoveryTimeIsMeasuredFromDetectionWhileGapIncludesTheEarlierDelay() {
+        val loss = InputLoss()
+        assertTrue(loss.begin(10500, 1000))
+        assertTrue(loss.active)
+        assertFalse(loss.expired(10500))
+        assertFalse(loss.begin(17000, 16000))
+        assertFalse(loss.expired(18499))
+        assertTrue(loss.expired(18500))
+        assertEquals(17501L, loss.end(18501))
+        assertFalse(loss.active)
+        assertTrue(loss.begin(19700, 19100))
+        assertFalse(loss.expired(21900))
+        assertEquals(2800L, loss.end(21900))
+        assertFalse(loss.active)
+    }
+
     @Test fun automaticNeverPinsAnInput() {
         val pick = InputSelection(0, "")
         assertNull(pick.select(listOf(builtIn, usb)))

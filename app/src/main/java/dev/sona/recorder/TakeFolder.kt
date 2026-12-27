@@ -39,7 +39,7 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
 
     private fun read(uri: Uri) = Take.parse(JSONObject(contents(uri).toString(Charsets.UTF_8)))
 
-    private fun Take.portable() = copy(media = "", sidecar = "", config = config.copy(folder = "", deviceId = 0))
+    private fun Take.portable() = copy(media = "", sidecar = "", config = config.copy(folder = "", deviceId = 0, duplicateDeviceName = false))
 
     // A provider can interrupt either file after truncation. Never turn a failed read, a
     // foreign document, or a future schema into permission to overwrite that document.
