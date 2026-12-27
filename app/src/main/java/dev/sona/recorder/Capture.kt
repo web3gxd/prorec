@@ -233,9 +233,15 @@ class Capture : Service() {
                 marks.sortedBy { it.frame } else marks)
         }
 
+        private fun flagGap(gap: CaptureClock.Gap) {
+            mark("Возможный пропуск около ${gap.millis} мс", gap.frame)
+            gapUntil = signal.frames + rate * 4
+        }
+
         private fun reportRoute() {
             val device = mic.actual
             if (device != null && device.id != routeId) {
+                clock.finish(lastData, signal.frames)?.let(::flagGap)
                 clock.reset(signal.frames)
                 quiet.reset(signal.frames)
                 routeId = device.id
@@ -274,6 +280,7 @@ class Capture : Service() {
                                 else "Вход недоступен. Проверь микрофон и нажми «Продолжить»"
                         }
                     } else {
+                        clock.finish(lastData, signal.frames)?.let(::flagGap)
                         mic.close()
                         Session.latestFrame = signal.frames
                         paused = true
@@ -470,6 +477,7 @@ class Capture : Service() {
                                 if (write(output, n, now)) saveNow = true
                             } else if (n < 0 || now - lastData > 1500) {
                                 if (loss.begin(now, lastData)) {
+                                    clock.finish(lastData, signal.frames)?.let(::flagGap)
                                     mark("Потеря входа")
                                     saveNow = true
                                     publish()
@@ -480,10 +488,8 @@ class Capture : Service() {
                                 if (!stopping) runCatching { openInput() }.onFailure { if (it is SecurityException) throw it }
                             } else {
                                 if (!loss.active && signal.frames > 0) {
-                                    val gap = clock.drained(lastData, signal.frames)
-                                    if (gap > 0) {
-                                        mark("Возможный пропуск около $gap мс", clock.gapFrame)
-                                        gapUntil = signal.frames + rate * 4
+                                    clock.observe(lastData, signal.frames)?.let {
+                                        flagGap(it)
                                         saveNow = true
                                     }
                                 }
@@ -526,6 +532,7 @@ class Capture : Service() {
                 startSaving()
                 mic.close()
                 journal.shutdown()
+                clock.finish(lastData, signal.frames)?.let(::flagGap)
                 snapshot()
             }
         }

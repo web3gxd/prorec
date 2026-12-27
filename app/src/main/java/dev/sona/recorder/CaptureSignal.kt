@@ -197,7 +197,54 @@ internal class CaptureClock(private val rate: Int) {
     var gapFrame = 0L
         private set
 
+    data class Gap(val frame: Long, val millis: Long)
+    private class Review(val frame: Long, val atMs: Long, val atFrame: Long, val estimated: Long) {
+        // A multi-second backlog can take longer to drain. Bound the wait by the input buffer.
+        val waitMs = (estimated + 500L).coerceIn(2000L, 10_000L)
+        var remaining = estimated
+
+        fun deficit(ms: Long, frames: Long, rate: Int) = estimated + ms - atMs - (frames - atFrame) * 1000 / rate
+    }
+    private var review: Review? = null
+
+    /** Two empty reads can still precede a late batch from AudioRecord. Check the actual deficit. */
+    fun observe(nowMs: Long, frames: Long): Gap? {
+        val current = review
+        if (current == null) {
+            val estimated = drained(nowMs, frames)
+            if (estimated > 0) review = Review(gapFrame, nowMs, frames, estimated)
+            return null
+        }
+        if (frames <= current.atFrame) return null
+        val elapsed = nowMs - current.atMs
+        current.remaining = current.deficit(nowMs, frames, rate)
+        if (current.remaining > TOLERANCE && elapsed < current.waitMs) return null
+        val report = finish()
+        // The next comparison belongs to this drain, even when the previous delay was harmless.
+        anchorMs = nowMs
+        anchorFrame = frames
+        lastFrame = frames
+        nextMs = nowMs + 250
+        return report
+    }
+
+    /** At pause, stop or rerouting, preserve uncertainty if no further samples can settle it. */
+    fun finish(nowMs: Long = 0L, frames: Long = 0L): Gap? {
+        val current = review ?: return null
+        if (frames > current.atFrame) {
+            // A button can drain extra frames. Time spent flushing them should never enlarge the gap.
+            current.remaining = minOf(current.remaining, current.deficit(nowMs, frames, rate))
+        }
+        review = null
+        return if (current.remaining > TOLERANCE) Gap(current.frame, current.remaining) else null
+    }
+
+    private companion object {
+        const val TOLERANCE = 250L
+    }
+
     fun reset(frame: Long) {
+        review = null
         anchorMs = -1L
         nextMs = 0L
         lastFrame = frame
@@ -209,7 +256,7 @@ internal class CaptureClock(private val rate: Int) {
         nextMs = nowMs + 250
         lastFrame = frames
         val lag = if (anchorMs < 0) 0L else nowMs - anchorMs - (frames - anchorFrame) * 1000 / rate
-        if (lag > 250 && !suspect) {
+        if (lag > TOLERANCE && !suspect) {
             suspect = true
             // Wait for a second measurement but keep the earliest observation for the editor.
             gapFrame = frames
@@ -218,7 +265,7 @@ internal class CaptureClock(private val rate: Int) {
         anchorMs = nowMs
         anchorFrame = frames
         suspect = false
-        return if (lag > 250) lag else 0L
+        return if (lag > TOLERANCE) lag else 0L
     }
 }
 
