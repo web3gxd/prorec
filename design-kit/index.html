@@ -675,8 +675,10 @@ section.group{padding:60px 0;border-top:1px solid var(--line)}
       "windowMs": 1000,
       "stepDb": -3,
       "maxTrimDb": -18,
-      "safeBelow": 0.95,
-      "returnAfterMs": 10000
+      "safeBelow": 0.999,
+      "returnAfterMs": 10000,
+      "attenuationTauMs": 20,
+      "recoveryTauMs": 900
     },
     "limiter": {
       "ceilingDbFS": -1,
