@@ -11,6 +11,32 @@ import org.junit.Test
 class CodecTest {
     private val cache get() = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
 
+    @Test fun evenOnePartialFlacBlockRetainsEveryFrame() {
+        val work = Files.createTempDirectory(cache.toPath(), "short-flac-").toFile()
+        val raw = File(work, "in.pcm")
+        val audio = File(work, "short.flac")
+        val decoded = File(work, "roundtrip.pcm")
+        try {
+            for (channels in 1..2) for (frames in listOf(1234, 1, 16, 480, 4095, 4096, 4097, 8192)) {
+                val data = ByteBuffer.allocate(frames * channels * 4).order(LITTLE_ENDIAN)
+                if (frames != 1234) repeat(frames * channels) { i -> data.putFloat((i % 41 - 20) / 32f) }
+                raw.writeBytes(data.array())
+                try {
+                    AudioFiles.encode(raw, audio, "FLAC", 48000, channels)
+                    AudioFiles.decode(audio, decoded)
+                    assertArrayEquals(data.array(), decoded.readBytes())
+                } catch (e: Exception) {
+                    throw AssertionError("channels=$channels, frames=$frames", e)
+                } finally {
+                    audio.delete()
+                    decoded.delete()
+                }
+            }
+        } finally {
+            assertTrue(work.deleteRecursively())
+        }
+    }
+
     @Test fun losslessFlacDecodesToExactlyTheSamePcmAsWav24() {
         val work = Files.createTempDirectory(cache.toPath(), "quantization-").toFile()
         try {

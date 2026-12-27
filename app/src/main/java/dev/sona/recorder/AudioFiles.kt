@@ -68,7 +68,10 @@ object AudioFiles {
                 return count
             }
             temp.outputStream().buffered().use { out ->
-                if (format == "FLAC") {
+                if (format == "FLAC" && frames <= 4096) {
+                    pull(BLOCK)
+                    out.write(singleFlac(samples, frames.toInt(), rate, channels))
+                } else if (format == "FLAC") {
                     val spec = MediaFormat.createAudioFormat(FLAC, rate, channels).apply {
                         setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
                         setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
@@ -116,7 +119,7 @@ object AudioFiles {
                 }
             }
             check(remaining == 0L && source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
-            if (format == "FLAC") finishFlac(temp, frames)
+            if (format == "FLAC" && frames > 4096) finishFlac(temp, frames)
             check(verify(temp, format, rate, channels, frames, verifyProgress)) { "Кодер не сохранил запись полностью" }
         }
     }
@@ -435,6 +438,43 @@ object AudioFiles {
     }
 
     // Streaming encoders cannot seek back to fill STREAMINFO's 36-bit total sample count.
+    // The Android 10 OMX encoder can return its header twice and drop all audio when
+    // finish() emits the very first frame. One verbatim frame needs no codec state.
+    // RFC 9639 §§8.2, 9.1–9.3. All fields here are big-endian.
+    private fun singleFlac(samples: FloatArray, frames: Int, rate: Int, channels: Int): ByteArray {
+        require(frames in 1..4096)
+        val data = ByteBuffer.allocate(42 + 8 + channels * (1 + frames * 3) + 2)
+        data.putInt(0x664c6143).putInt(0x80000022.toInt()) // fLaC, final STREAMINFO
+        val block = maxOf(16, frames).toShort()
+        data.putShort(block).putShort(block)
+        data.position(18) // encoded frame sizes unknown
+        data.putLong((rate.toLong() shl 44) or ((channels - 1L) shl 41) or (23L shl 36) or frames.toLong())
+        data.position(42) // no optional digest
+        fun crc(bits: Int, polynomial: Int): Int {
+            var value = 0
+            for (i in 42 until data.position()) {
+                value = value xor ((data[i].toInt() and 255) shl (bits - 8))
+                repeat(8) {
+                    value = value shl 1
+                    if (value and (1 shl bits) != 0) value = value xor polynomial
+                }
+            }
+            return value
+        }
+        data.putShort(0xfff8.toShort()).put(0x70) // fixed, explicit 16-bit count
+        data.put((((channels - 1) shl 4) or 0x0c).toByte()).put(0)
+        data.putShort((frames - 1).toShort()).put(crc(8, 0x07).toByte())
+        for (c in 0 until channels) {
+            data.put(2) // verbatim subframe
+            for (i in 0 until frames) {
+                val v = quantize(samples[i * channels + c], PCM24_SCALE)
+                data.put((v shr 16).toByte()).putShort(v.toShort())
+            }
+        }
+        data.putShort(crc(16, 0x8005).toShort())
+        return data.array()
+    }
+
     private fun finishFlac(file: File, frames: Long) {
         require(frames < 1L shl 36)
         RandomAccessFile(file, "rw").use { f ->
