@@ -416,6 +416,12 @@ private fun TransportRow(
     val scope=rememberCoroutineScope()
     val owner=LocalLifecycleOwner.current
     val busy by Session.busy.collectAsState()
+    val revision by Session.revision.collectAsState()
+    val localOnly by produceState(false, t.id, t.media, revision) {
+        value = t.media.isNotEmpty() && withContext(Dispatchers.IO) { Store.hasLocalEdits(app, t.id) }
+    }
+    var retrying by remember(t.id) { mutableStateOf(false) }
+    var failure by remember(t.id, revision) { mutableStateOf("") }
     fun release() {
         task?.cancel()
         task=null
@@ -631,6 +637,26 @@ private fun TransportRow(
             Text(t.info)
             Text("Файл · "+formats[t.config.format]+"\n"+t.frames+" аудиокадров\n"+t.basename+"."+t.ext)
             Text(if(t.media.isEmpty())"Внутренняя память prorec" else t.media.toUri().lastPathSegment.orEmpty())
+            if (localOnly) {
+                Text(failure.ifBlank { "Последние правки пока только в prorec. Подключи папку, чтобы обновить метки и настройки рядом с аудио." },
+                    color = colors.onSurfaceVariant)
+                OutlinedButton(
+                    onClick = {
+                        retrying = true
+                        scope.launch {
+                            try {
+                                failure = withContext(Dispatchers.IO) {
+                                    if (Store.syncEdit(app, t.id)) "" else Session.status.value
+                                }
+                            } finally {
+                                retrying = false
+                            }
+                        }
+                    },
+                    enabled = !retrying && !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                ) { Text(if (retrying) "Обновляю…" else "Обновить в папке") }
+            }
         }
         "history"->Sheet("История усиления",close){
             Text("При смене эффектов автозащита рассчитывается заново. Здесь показаны значения во время записи.",fontSize=14.sp,color=colors.onSurfaceVariant)
@@ -657,7 +683,12 @@ private fun TransportRow(
         }
         "export","resolve"->ExportSheet(t,modal=="resolve",close)
         "delete"->AlertDialog(onDismissRequest=close,title={Text("Удалить запись?")},
-            text={Text(if(t.media.isBlank())"Исходник, метки и настройки этого дубля будут удалены безвозвратно." else "Удалится запись из библиотеки prorec. Файлы в выбранной папке приложение не тронет.")},
+            text = { Text(when {
+                t.media.isBlank() -> "Исходник, метки и настройки этого дубля будут удалены безвозвратно."
+                localOnly || t.id in TakeEdits.pending.value ->
+                    "Последние правки есть только в prorec. При удалении они пропадут. Аудио в выбранной папке останется."
+                else -> "Удалится запись из библиотеки prorec. Файлы в выбранной папке приложение не тронет."
+            }) },
             confirmButton={TextButton({
                 release()
                 TakeEdits.remove(app, t)

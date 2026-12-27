@@ -55,6 +55,106 @@ class FolderIntegrityTest {
         }
     }
 
+    @Test fun editingDuringFirstFolderCopyKeepsTheLatestMarksAndExternalLinks() = sandbox { root, ctx, fresh ->
+        val writing = CountDownLatch(1)
+        val ready = CountDownLatch(1)
+        TestDocumentsProvider.beforeWrite = { file ->
+            if (file.name.endsWith(".prorec.json") && writing.count > 0) {
+                writing.countDown()
+                check(ready.await(10, TimeUnit.SECONDS))
+            }
+        }
+        runBlocking {
+            val transfer = async(Dispatchers.IO) { write(root, ctx) }
+            val local = try {
+                assertTrue(writing.await(7, TimeUnit.SECONDS))
+                val snapshot = Store.list(ctx).single()
+                assertEquals("", snapshot.media)
+                val updated = snapshot.copy(title = "После поворота",
+                    marks = snapshot.marks + Mark(565, "Точка", "note"))
+                Store.update(ctx, updated)
+                assertEquals(updated, Store.list(ctx).single())
+                updated
+            } finally {
+                ready.countDown()
+                TestDocumentsProvider.beforeWrite = null
+            }
+            val committed = transfer.await()
+            assertEquals(local.title, committed.title)
+            assertEquals(local.marks, committed.marks)
+            assertTrue(committed.media.startsWith("content:"))
+            assertTrue(committed.sidecar.startsWith("content:"))
+            val outside = File(root, local.sideName)
+            assertEquals(local.marks, Take.parse(JSONObject(outside.readText())).marks)
+            // An editor can still have the row that predates the URI switch.
+            Store.update(ctx, local.copy(title = "Последнее изменение"))
+            assertEquals(committed.media, Store.list(ctx).single().media)
+            assertEquals(1, Store.importFolder(fresh, path(root)))
+            assertEquals("Последнее изменение", Store.list(fresh).single().title)
+            assertEquals(local.marks, Store.list(fresh).single().marks)
+        }
+    }
+
+    @Test fun reconnectingTheSameUriRetriesEditsThatOnlyReachedThePhone() = sandbox { root, ctx, fresh ->
+        val saved = write(root, ctx)
+        val wav = File(root, saved.basename + ".wav")
+        val offline = File(root, "away.wav")
+        assertTrue(wav.renameTo(offline))
+        val mark = Mark(1000, "Приёмник отключён", "note")
+        Store.update(ctx, saved.copy(marks = saved.marks + mark))
+        assertTrue(Store.hasLocalEdits(ctx, saved.id))
+        assertTrue(offline.renameTo(wav))
+        assertEquals(0, Store.importFolder(ctx, path(root)))
+        assertFalse(Store.hasLocalEdits(ctx, saved.id))
+        assertTrue(Store.syncEdit(ctx, saved.id))
+        assertEquals(1, Store.importFolder(fresh, path(root)))
+        assertEquals(saved.marks + mark, Store.list(fresh).single().marks)
+    }
+
+    @Test fun anInterruptedPrimaryCanBeReplacedByADifferentNewerEdit() = sandbox { root, ctx, fresh ->
+        val saved = write(root, ctx)
+        val edited = saved.copy(title = "Первая длинная правка")
+        val side = File(root, saved.sideName)
+        val portable = Take.parse(JSONObject(side.readText())).copy(title = edited.title)
+        val data = portable.json().toString().toByteArray()
+        TestDocumentsProvider.beforeWrite = { target ->
+            if (target.name == saved.sideName) {
+                target.writeBytes(data.copyOf(data.size / 2))
+                throw java.io.FileNotFoundException("Simulated partial write")
+            }
+        }
+        try {
+            Store.update(ctx, edited)
+        } finally { TestDocumentsProvider.beforeWrite = null }
+        assertEquals(data.size / 2L, side.length())
+        val latest = edited.copy(title = "Переименовано", offset = 1.5f)
+        Store.update(ctx, latest)
+        assertEquals(1, Store.importFolder(fresh, path(root)))
+        val external = Store.list(fresh).single()
+        assertEquals(latest.title, external.title)
+        assertEquals(latest.offset, external.offset, 0f)
+        assertTrue(root.list().orEmpty().none { it.endsWith(".previous.json") })
+    }
+
+    @Test fun changesFromAnotherEditorAreNeverSilentlyReplacedOnRetry() = sandbox { root, ctx, _ ->
+        val saved = write(root, ctx)
+        val side = File(root, saved.sideName)
+        val wav = File(root, saved.basename + ".wav")
+        val offline = File(root, "temporarily-offline.wav")
+        assertTrue(wav.renameTo(offline))
+        Store.update(ctx, saved.copy(title = "Локальное"))
+        val other = Take.parse(JSONObject(side.readText())).copy(title = "Внешнее")
+        side.writeText(other.json().toString())
+        assertTrue(offline.renameTo(wav))
+        Store.importFolder(ctx, path(root))
+        Store.update(ctx, saved.copy(title = "Ещё одна правка"))
+        assertEquals("Внешнее", Take.parse(JSONObject(side.readText())).title)
+        assertEquals("Ещё одна правка", Store.list(ctx).single().title)
+        assertTrue(Store.hasLocalEdits(ctx, saved.id))
+        assertFalse(Store.syncEdit(ctx, saved.id))
+        assertTrue(Store.hasLocalEdits(ctx, saved.id))
+    }
+
     @Test fun editsStayLocalAndResponsiveWhileFolderIsBusy() = sandbox { root, ctx, _ ->
         val saved = write(root, ctx)
         val first = saved.copy(title = "Интервью")
@@ -189,7 +289,7 @@ class FolderIntegrityTest {
         }
     }
 
-    @Test fun missingFolderCanBeRelinkedWithoutLosingEdits() = sandbox { root, ctx, _ ->
+    @Test fun missingFolderCanBeRelinkedWithoutLosingEdits() = sandbox { root, ctx, fresh ->
         val take = write(root,ctx)
         assertTrue(take.media.startsWith("content:"))
         val moved = File(base.cacheDir,"sona-saf-" + UUID.randomUUID())
@@ -206,6 +306,8 @@ class FolderIntegrityTest {
             assertEquals(newTitle, restored.title)
             assertEquals(path(moved), restored.config.folder)
             assertNotEquals(take.media, restored.media)
+            assertEquals(1, Store.importFolder(fresh, path(moved)))
+            assertEquals(newTitle, Store.list(fresh).single().title)
             assertTrue(ctx.contentResolver.openInputStream(Uri.parse(restored.media))!!.use{it.read()>=0})
         } finally { assertTrue(moved.deleteRecursively()) }
     }

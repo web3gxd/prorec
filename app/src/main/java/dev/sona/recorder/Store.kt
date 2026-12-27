@@ -85,35 +85,63 @@ object Store {
         check(dir.deleteRecursively())
     }
 
+    private val externalWrite = Any()
+    private fun syncBase(dir: File) = File(dir, "last-synced.json")
+    private fun syncAttempt(dir: File) = File(dir, "sending.json")
+
+    @Synchronized internal fun hasLocalEdits(ctx: Context, id: String): Boolean {
+        val path = syncBase(File(root(ctx), id))
+        return path.isFile || File(path.parentFile, path.name + ".bak").isFile
+    }
+
     fun update(ctx: Context, t: Take) {
         commitEdit(ctx, t)
-        syncEdit(ctx, t)
+        syncEdit(ctx, t.id)
     }
 
     @Synchronized internal fun commitEdit(ctx: Context, t: Take) {
-        val path = File(root(ctx), t.id + "/take.json")
-        check(path.isFile || File(path.parentFile, "take.json.bak").isFile)
-        write(path, t)
+        val dir = File(root(ctx), t.id)
+        val current = checkNotNull(readRow(dir))
+        require(current.sameSource(t))
+        if (current.media.isNotEmpty() && !hasLocalEdits(ctx, t.id)) write(syncBase(dir), current)
+        write(File(dir, "take.json"), t.withLocation(current))
         Session.revision.update { it + 1 }
     }
 
-    internal fun syncEdit(ctx: Context, t: Take) {
-        if (t.sidecar.isNotBlank()) {
-            try {
-                val saved = TakeFolder(ctx.contentResolver, t.config.folder).update(t)
-                if (saved != t) synchronized(this) {
-                    // A provider can return a new URI after another edit or deletion.
-                    val path = File(root(ctx), t.id + "/take.json")
-                    if (parse(path) == t) {
-                        write(path, saved)
-                        Session.revision.update { it + 1 }
-                    }
+    // Only the provider path is serialized. A second edit can commit locally during a slow write.
+    internal fun syncEdit(ctx: Context, id: String): Boolean = synchronized(externalWrite) {
+        val dir = File(root(ctx), id)
+        if (!hasLocalEdits(ctx, id)) return true
+        val current = readRow(dir) ?: return false
+        try {
+            val base = checkNotNull(parse(syncBase(dir)))
+            val attempt = parse(syncAttempt(dir))
+            val saved = TakeFolder(ctx.contentResolver, current.config.folder).update(current, base, attempt) { old ->
+                synchronized(this) {
+                    check(readRow(dir)?.media == current.media)
+                    if (old != null) write(syncBase(dir), old)
+                    write(syncAttempt(dir), current)
                 }
-            } catch (_: Exception) {
-                Session.status.value = "Правки сохранены в prorec. Не удалось обновить настройки в выбранной папке"
             }
+            synchronized(this) {
+                val latest = readRow(dir) ?: return false
+                if (latest.media != current.media || !latest.sameSource(saved)) return false
+                val linked = latest.withLocation(saved)
+                if (latest != linked) write(File(dir, "take.json"), linked)
+                if (linked == saved) AtomicFile(syncBase(dir)).delete() else write(syncBase(dir), saved)
+                AtomicFile(syncAttempt(dir)).delete()
+                Session.revision.update { it + 1 }
+            }
+            true
+        } catch (_: FolderConflict) {
+            Session.status.value = "В папке другая версия правок. Обе сохранены"
+            false
+        } catch (_: Exception) {
+            Session.status.value = "Правки сохранены в prorec. Не удалось обновить настройки в выбранной папке"
+            false
         }
     }
+
     fun finish(ctx: Context, t: Take) {
         val files = capture(ctx, t.id)
         val c = t.config
@@ -130,11 +158,18 @@ object Store {
             try {
                 Session.status.value = "Копирую в выбранную папку…"
                 val copied = TakeFolder(ctx.contentResolver, c.folder).save(result, audio)
-                write(meta(ctx, t.id), copied)
-                if (parse(meta(ctx, t.id)) == copied) {
+                val latest = synchronized(this) {
+                    val current = checkNotNull(readRow(audio.parentFile!!))
+                    check(current.sameSource(copied))
+                    val linked = current.withLocation(copied)
+                    if (linked != copied) write(syncBase(audio.parentFile!!), copied)
+                    write(meta(ctx, t.id), linked)
+                    check(parse(meta(ctx, t.id)) == linked) { "Не удалось записать путь" }
                     audio.delete()
-                    result = copied
-                } else error("Не удалось записать путь")
+                    linked
+                }
+                result = latest
+                if (latest != copied && !syncEdit(ctx, t.id)) note = Session.status.value
             } catch (_: Exception) {
                 note = "Не удалось проверить копию в папке. Оригинал сохранён в prorec"
             }
@@ -158,9 +193,19 @@ object Store {
     fun importFolder(ctx: Context, path: String, skipped: (Int) -> Unit = {}): Int {
         val count = TakeFolder(ctx.contentResolver, path).scan(
             existing = { id -> parse(File(root(ctx), "$id/take.json")) },
-            add = { t -> write(meta(ctx,t.id), t) },
+            add = { t ->
+                synchronized(this) {
+                    val current = readRow(File(root(ctx), t.id))
+                    check(current == null || current.sameSource(t))
+                    write(meta(ctx, t.id), current?.withLocation(t) ?: t)
+                }
+            },
             skipped = skipped
         )
+        // Reconnecting the original URI is also a retry, even if no new rows appeared.
+        for (dir in root(ctx).listFiles().orEmpty()) {
+            if (hasLocalEdits(ctx, dir.name) && readRow(dir)?.config?.folder == path) syncEdit(ctx, dir.name)
+        }
         Session.revision.update { it + 1 }
         return count
     }

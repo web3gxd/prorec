@@ -21,7 +21,7 @@ internal object TakeEdits {
         changes.update { map ->
             map.filterValues { edit ->
                 val t = disk[edit.id]
-                t == null || t != edit.copy(sidecar = t.sidecar)
+                t == null || t != edit.withLocation(t)
             }
         }
     }
@@ -60,8 +60,8 @@ internal object TakeEdits {
                 Session.status.value = "Не удалось сохранить правки. Проверь свободное место."
                 return@launch
             }
-            if (updated.sidecar.isNotBlank()) external.withLock {
-                withContext(Dispatchers.IO) { Store.syncEdit(app, updated) }
+            external.withLock {
+                withContext(Dispatchers.IO) { Store.syncEdit(app, updated.id) }
             }
         }
     }

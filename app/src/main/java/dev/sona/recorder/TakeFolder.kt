@@ -9,6 +9,20 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+/** Editing must not undo a folder move completed since this row was shown. */
+internal fun Take.withLocation(other: Take) = copy(
+    config = config.copy(folder = other.config.folder),
+    media = other.media, sidecar = other.sidecar, audioBytes = other.audioBytes
+)
+
+internal fun Take.sameSource(other: Take) =
+    id == other.id && created == other.created && frames == other.frames &&
+        config.rate == other.config.rate && config.channels == other.config.channels &&
+        config.format == other.config.format && basename == other.basename &&
+        (audioBytes == 0L || other.audioBytes == 0L || audioBytes == other.audioBytes)
+
+internal class FolderConflict : Exception()
+
 /** SAF providers can rename a document, return a pipe, or finish a short write without throwing. */
 internal class TakeFolder(private val cr: ContentResolver, path: String) {
     private val tree = path.toUri()
@@ -43,14 +57,16 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
 
     // A provider can interrupt either file after truncation. Never turn a failed read, a
     // foreign document, or a future schema into permission to overwrite that document.
-    private fun inspectForUpdate(uri: Uri, expected: Take): Take? {
+    private fun inspectForUpdate(uri: Uri, expected: Take, attempt: Take? = null): Take? {
         val bytes = contents(uri)
         if (bytes.isEmpty()) return null
         val json = try {
             JSONObject(bytes.toString(Charsets.UTF_8))
         } catch (e: org.json.JSONException) {
-            val known = expected.portable().json().toString().toByteArray()
-            if (bytes.size < known.size && bytes.indices.all { bytes[it] == known[it] }) return null
+            for (version in listOfNotNull(expected, attempt)) {
+                val known = version.portable().json().toString().toByteArray()
+                if (bytes.size < known.size && bytes.indices.all { bytes[it] == known[it] }) return null
+            }
             throw e
         }
         return Take.parse(json).also { require(it.sameSource(expected)) }
@@ -66,13 +82,18 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
 
     private val Take.backupName get() = sideName.removeSuffix(".json") + ".previous.json"
 
-    fun update(t: Take): Take {
+    fun update(t: Take, base: Take, attempt: Take?, beforeWrite: (Take?) -> Unit): Take {
+        require(base.sameSource(t) && (attempt == null || attempt.sameSource(t)))
+        fun validate(version: Take) {
+            if (version != base.portable() && version != attempt?.portable()) throw FolderConflict()
+        }
         val files = documents()
         val audio = checkNotNull(files[t.basename + "." + t.ext])
         require(audio.toString() == t.media)
         if (t.sideName !in files) {
             // A sidecar may be missing after a manual move. Never create an orphan beside other audio.
             check(available(audio, t))
+            beforeWrite(null)
             val newSide = create(t.sideName, "application/json")
             check(newSide != audio && newSide !in files.values)
             try {
@@ -86,13 +107,14 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         val side = checkNotNull(files[t.sideName])
         check(side != audio)
         val updated = t.copy(sidecar = side.toString())
-        val old = inspectForUpdate(side, t)
+        val old = inspectForUpdate(side, t, attempt)
         if (old == t.portable()) return updated
+        if (old != null) validate(old)
         // The last valid version stays readable if the provider fails after truncating the primary.
         val backup = if (t.backupName in files) {
             val uri = checkNotNull(files[t.backupName])
             val previous = inspectForUpdate(uri, old ?: t)
-            require(old != null || previous != null)
+            if (old == null) validate(checkNotNull(previous))
             uri
         } else {
             require(old != null)
@@ -100,6 +122,7 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         }
         check(backup != side && backup != audio)
         if (old != null) write(backup, old)
+        beforeWrite(old)
         write(side, t)
         runCatching { Docs.deleteDocument(cr, backup) }
         return updated
@@ -120,12 +143,6 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
         write(side, saved)
         return saved
     }
-
-    private fun Take.sameSource(other: Take) =
-        id == other.id && created == other.created && frames == other.frames &&
-            config.rate == other.config.rate && config.channels == other.config.channels &&
-            config.format == other.config.format && basename == other.basename &&
-            (audioBytes == 0L || other.audioBytes == 0L || audioBytes == other.audioBytes)
 
     private fun available(uri: Uri, t: Take) = try {
         t.frames > 0L && cr.openFileDescriptor(uri, "r")?.use { fd ->
