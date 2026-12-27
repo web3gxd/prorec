@@ -296,6 +296,18 @@ object AudioFiles {
         return wavHeader(rate, channels, 32, frames, reserve = true)
     }
 
+    internal fun waveSize(rate: Int, channels: Int, format: String, frames: Long): Long {
+        require(rate in 8000..384000 && channels in 1..2 && frames in 1..(Long.MAX_VALUE - 94) / (4 * channels))
+        val bits = when (format) {
+            "WAV16" -> 16
+            "WAV24" -> 24
+            "WAV32" -> 32
+            else -> error("Ожидается WAV")
+        }
+        val payload = frames * channels * (bits / 8)
+        return wavHeader(rate, channels, bits, frames).size + payload + payload % 2
+    }
+
     private fun wavHeader(rate: Int, channels: Int, bits: Int, frames: Long, reserve: Boolean = false): ByteArray {
         val align = channels * (bits / 8)
         val size = frames * align

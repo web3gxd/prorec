@@ -9,7 +9,7 @@ import java.security.MessageDigest
 
 /** Only a verified file becomes visible in Downloads. The producer may be a WAV renderer or a ZIP writer. */
 internal fun publishDownload(
-    ctx: Context, name: String, progress: ExportProgress, write: (OutputStream) -> Unit
+    ctx: Context, name: String, progress: ExportProgress, expected: Long? = null, write: (OutputStream) -> Unit
 ) {
     val cr = ctx.contentResolver
     val values = ContentValues().apply {
@@ -39,7 +39,7 @@ internal fun publishDownload(
             }
             counter.buffered(128 * 1024).use(write)
         }
-        check(size > 0) { "Пустой файл" }
+        check(size > 0 && (expected == null || size == expected)) { "Неполный файл" }
         val stored = checkNotNull(cr.openInputStream(uri)).use { input ->
             digest(input, size) { progress("Проверяю копию", it, size) }
         }

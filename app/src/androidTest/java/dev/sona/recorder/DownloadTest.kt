@@ -50,7 +50,7 @@ class DownloadTest {
         }
     }
 
-    private fun sandbox(corrupt: Boolean = false, run: (Context, Downloads, Take, File) -> Unit) {
+    private fun sandbox(corrupt: Boolean = false, free: Long? = null, run: (Context, Downloads, Take, File) -> Unit) {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val root = Files.createTempDirectory(base.cacheDir.toPath(), "downloads-").toFile()
         val fake = Downloads(File(root, "copy"), corrupt)
@@ -58,7 +58,11 @@ class DownloadTest {
         val resolver = ContentResolver.wrap(fake)
         val ctx = object : ContextWrapper(base) {
             override fun getFilesDir() = File(root, "files")
-            override fun getCacheDir() = File(root, "cache")
+            private fun volume(name: String) = object : File(root, name) {
+                override fun getUsableSpace() = free ?: super.getUsableSpace()
+            }
+            override fun getCacheDir(): File = volume("cache")
+            override fun getExternalFilesDir(type: String?): File = volume("external")
             override fun getContentResolver() = resolver
         }
         try {
@@ -161,6 +165,32 @@ class DownloadTest {
             assertArrayEquals(saved, file.readBytes())
             assertTrue(File(ctx.cacheDir, "source").listFiles().isNullOrEmpty())
         }
+    }
+
+    @Test fun shortSpaceIsCaughtBeforeDecodingOrInsertingAnything() {
+        for (mix in listOf(false, true)) for (archive in listOf(false, true)) {
+            sandbox(free = 60000L) { ctx, fake, t, _ ->
+                val phases = mutableSetOf<String>()
+                val error = runCatching {
+                    Store.downloadExport(ctx, t, processed = mix, resolve = archive, fmt = "WAV16") { stage, _, _ ->
+                        phases += stage
+                    }
+                }.exceptionOrNull()
+                assertNotNull(error)
+                assertTrue(error?.message.orEmpty().contains("места"))
+                assertFalse("Обрабатываю звук" in phases)
+                assertFalse("Проверяю исходник" in phases)
+                assertFalse(fake.published)
+                assertEquals("", fake.name)
+                assertFalse(fake.output.exists())
+            }
+        }
+    }
+
+    @Test fun smallerWavCanFitEvenWhenTheRawCopyCannot() = sandbox(free = 300000L) { ctx, fake, t, _ ->
+        Store.downloadExport(ctx, t, processed = true, fmt = "WAV16")
+        assertTrue(fake.published)
+        assertEquals(44 + 2 * t.frames, fake.output.length())
     }
 
     @Test fun downloadsOriginalWithoutAnExtraFile() = sandbox { ctx, fake, t, file ->

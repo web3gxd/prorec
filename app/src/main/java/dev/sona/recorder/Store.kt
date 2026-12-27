@@ -307,6 +307,12 @@ object Store {
             return withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
                 // STREAMINFO needs a seek and the FLAC decoder validates the finished file.
                 if (stageFlac) render(t, source, file, fmt, progress)
+                val mediaBytes = when {
+                    !processed -> source.length()
+                    stageFlac -> file.length()
+                    else -> t.estimatedAudioBytes(true, fmt)
+                }
+                if (!share || resolve || !stageFlac) checkExportSpace(ctx, share, mediaBytes)
                 if (!processed) verifyOriginal(source, t, progress)
                 fun audio(out: OutputStream) {
                     when {
@@ -322,7 +328,7 @@ object Store {
                     if (resolve) archive(out, file, t, fps, tc, includeAuto, ::audio) else audio(out)
                 }
                 if (!share) {
-                    publishDownload(ctx, target.name, progress, ::write)
+                    publishDownload(ctx, target.name, progress, if (resolve) null else mediaBytes, ::write)
                     return@withSource null
                 }
                 if (!stageFlac || resolve) target.outputStream().buffered(128 * 1024).use(::write)

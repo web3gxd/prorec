@@ -122,6 +122,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
             } catch (e: Exception) {
                 val message = when (e) {
                     is SecurityException, is java.io.FileNotFoundException -> "Нет доступа к записи. Проверь папку с исходником."
+                    is ExportSpaceNeeded -> checkNotNull(e.message)
                     is java.io.IOException -> "Не удалось записать файл. Проверь свободное место."
                     else -> if (processed && outputFormat == "FLAC") "Не удалось создать FLAC. Попробуй WAV."
                             else "Не удалось подготовить файл. Проверь исходную запись."
@@ -178,8 +179,11 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 format = formats.entries.first { it.value == label }.key
             }
         }
-        Text(if (mix) "Пресет «${t.config.recipe.name}» и правки уровня применятся к копии."
-             else "Копия исходной записи без обработки и перекодирования.",
+        val size = remember(t.id, t.frames, t.audioBytes, mix, format) {
+            t.estimatedAudioBytes(mix, format)?.let { " Около ${displayBytes(it)}." }.orEmpty()
+        }
+        Text((if (mix) "Пресет «${t.config.recipe.name}» и правки уровня применятся к копии."
+              else "Копия исходной записи без обработки и перекодирования.") + size,
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
         if (resolve) {
