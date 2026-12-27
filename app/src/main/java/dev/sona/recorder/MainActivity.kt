@@ -105,6 +105,7 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     val busy by Session.busy.collectAsState()
     val starting by Session.starting.collectAsState()
     val status by Session.status.collectAsState()
+    val savingDownload by downloadActive.collectAsState(false)
     val revision by Session.revision.collectAsState()
     var page by rememberSaveable { mutableStateOf("rec") }
     // Restoring an editor is useful. Restoring a microphone request requires another tap.
@@ -162,25 +163,28 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
     }
     val selected=takes.find{it.id==chosen}
     BackHandler(enabled=page!="rec"&&modal.isEmpty()) {if(chosen.isNotEmpty())chosen="" else page="rec"}
-    Box(Modifier.fillMaxSize().safeDrawingPadding()){
-        if(page=="library"&&selected!=null) Detail(selected, startFrame) { chosen="" }
-        else if(page=="library") history.SaveableStateProvider("library") {
-            Library(takes, {page="rec"}) { startFrame=it.startFrame; chosen=it.take.id }
-        }
-        else Recorder(c,live,busy||starting,takes.firstOrNull(),status,starting,
-            nameMarker={ frame -> markAt=frame; modal="mark" }, action={ target->
-            if(starting)return@Recorder
-            when(target){
-                "start","test"->begin(target)
-                "library"->page="library"
-                "recent"->{startFrame=0L;chosen=takes.firstOrNull()?.id?:"";page="library"}
-                else->modal=target
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if(page=="library"&&selected!=null) Detail(selected, startFrame, savingEdits = selected.id in pendingEdits) { chosen="" }
+            else if(page=="library") history.SaveableStateProvider("library") {
+                Library(takes, {page="rec"}) { startFrame=it.startFrame; chosen=it.take.id }
             }
-        })
-        if(status.isNotBlank()&&live==null&&page=="library"&&!status.startsWith("Сохранено · "))Surface(Modifier.align(Alignment.BottomCenter).padding(10.dp).clickable{Session.status.value=""},
-            shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.inverseSurface,contentColor=MaterialTheme.colorScheme.inverseOnSurface,shadowElevation=4.dp){
-            Text(status,Modifier.padding(horizontal=18.dp,vertical=12.dp),fontSize=14.sp)
+            else Recorder(c, live, busy || starting, takes.firstOrNull(), if (savingDownload) "Идёт экспорт" else status, starting,
+                nameMarker={ frame -> markAt=frame; modal="mark" }, action={ target->
+                if(starting)return@Recorder
+                when(target){
+                    "start","test"->begin(target)
+                    "library"->page="library"
+                    "recent"->{startFrame=0L;chosen=takes.firstOrNull()?.id?:"";page="library"}
+                    else->modal=target
+                }
+            })
+            if(status.isNotBlank()&&live==null&&page=="library"&&!status.startsWith("Сохранено · "))Surface(Modifier.align(Alignment.BottomCenter).padding(10.dp).clickable{Session.status.value=""},
+                shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.inverseSurface,contentColor=MaterialTheme.colorScheme.inverseOnSurface,shadowElevation=4.dp){
+                Text(status,Modifier.padding(horizontal=18.dp,vertical=12.dp),fontSize=14.sp)
+            }
         }
+        DownloadProgress()
     }
     val close={modal=""}
     when(modal){

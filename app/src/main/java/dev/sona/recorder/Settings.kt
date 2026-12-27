@@ -155,7 +155,7 @@ private fun FormatOptions(c: Config, change: (Config) -> Unit) {
         formats.forEach { (format, title) ->
             val note = when (format) {
                 "WAV32" -> "Максимальный запас при обработке"
-                "FLAC" -> "24 бита · сжатие без потерь · до 48 кГц"
+                "FLAC" -> "24 бита · 44,1 или 48 кГц"
                 "WAV24" -> "24-битный PCM для монтажа"
                 else -> "16-битный PCM для совместимости"
             }

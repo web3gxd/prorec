@@ -209,7 +209,7 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
     val shape = RoundedCornerShape(if (short) 24.dp else 31.dp)
     val context = LocalContext.current
     val space by produceState<Long?>(null, c.format, c.rate, c.channels, busy, live == null) {
-        if (live == null && !busy) {
+        if (live == null) {
             val perSample = if (c.format == "WAV32") 4 else 8
             value = withContext(Dispatchers.IO) {
                 val free = android.os.StatFs(context.filesDir.absolutePath).availableBytes

@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -41,10 +43,53 @@ import kotlin.math.roundToInt
 private data class ExportResult(val token: String, val share: File? = null, val error: String? = null)
 private val completedExport = MutableStateFlow<ExportResult?>(null)
 private data class RunningExport(
-    val token: String, val share: Boolean, val stage: String, val percent: Int = -1,
+    val token: String, val share: Boolean, val stage: String, val takeId: String, val title: String,
+    val percent: Int = -1,
     val cancelled: AtomicBoolean = AtomicBoolean()
-)
+) {
+    val label get() = if (percent >= 0) "$stage · $percent%" else stage
+}
 private val runningExport = MutableStateFlow<RunningExport?>(null)
+internal val downloadActive = runningExport.map { it?.share == false }.distinctUntilChanged()
+
+@Composable
+internal fun DownloadProgress() {
+    val progress by runningExport.collectAsState()
+    val run = progress?.takeUnless { it.share } ?: return
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp), color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer
+    ) {
+        Row(
+            Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (run.percent < 0) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+            else CircularProgressIndicator(
+                progress = { run.percent / 100f }, modifier = Modifier.size(24.dp), strokeWidth = 3.dp
+            )
+            Column(Modifier.weight(1f)) {
+                Text(run.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                Text(run.label, style = MaterialTheme.typography.bodySmall)
+            }
+            CancelExport(run)
+        }
+    }
+}
+
+@Composable
+private fun CancelExport(run: RunningExport) {
+    var stopping by remember(run.token) { mutableStateOf(run.cancelled.get()) }
+    TextButton(onClick = {
+        stopping = true
+        run.cancelled.set(true)
+    }, enabled = !stopping) {
+        Text(if (stopping) "Отмена…" else "Отменить")
+    }
+}
 
 @Composable
 fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
@@ -95,8 +140,9 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         val processed = mix
         val outputFormat = format
         val auto = automatic
-        Session.status.value = if (resolve) "Готовлю архив для Resolve…" else "Готовлю аудиофайл…"
-        val run = RunningExport(token, share, Session.status.value)
+        val stage = if (resolve) "Готовлю архив для Resolve…" else "Готовлю аудиофайл…"
+        Session.status.value = if (share) stage else ""
+        val run = RunningExport(token, share, stage, t.id, t.title)
         runningExport.value = run
         Session.tasks.launch(Dispatchers.IO) {
             val update: ExportProgress = { stage, done, total ->
@@ -237,21 +283,13 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         }
         if (error.isNotEmpty()) Text(error, color = colors.error)
         if (busy) {
-            val running = progress?.takeIf { it.token == pending }
+            val running = progress?.takeIf { it.token == pending || (!it.share && it.takeId == t.id) }
             val percent = running?.percent ?: -1
             if (percent < 0) LinearProgressIndicator(Modifier.fillMaxWidth())
             else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val label = (running?.stage ?: status.ifBlank { "Подготовка…" }) +
-                    if (percent >= 0) " · $percent%" else ""
-                Text(label, Modifier.weight(1f), color = colors.primary)
-                if (running != null) {
-                    var cancelling by remember(running.token) { mutableStateOf(false) }
-                    TextButton(onClick = {
-                        cancelling = true
-                        running.cancelled.set(true)
-                    }, enabled = !cancelling) { Text(if (cancelling) "Отмена…" else "Отменить") }
-                }
+                Text(running?.label ?: status.ifBlank { "Подготовка…" }, Modifier.weight(1f), color = colors.primary)
+                if (running != null) CancelExport(running)
             }
         }
         Button(onClick = { export(false) }, enabled = !busy && valid,

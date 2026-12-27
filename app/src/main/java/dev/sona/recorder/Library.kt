@@ -398,7 +398,7 @@ private fun TransportRow(
     }
 }
 
-@Composable fun Detail(initial: Take, startFrame: Long, back: () -> Unit) {
+@Composable fun Detail(initial: Take, startFrame: Long, savingEdits: Boolean, back: () -> Unit) {
     val ctx=LocalContext.current
     val app=ctx.applicationContext
     val colors=MaterialTheme.colorScheme
@@ -685,7 +685,7 @@ private fun TransportRow(
         "delete"->AlertDialog(onDismissRequest=close,title={Text("Удалить запись?")},
             text = { Text(when {
                 t.media.isBlank() -> "Исходник, метки и настройки этого дубля будут удалены безвозвратно."
-                localOnly || t.id in TakeEdits.pending.value ->
+                localOnly || savingEdits ->
                     "Последние правки есть только в prorec. При удалении они пропадут. Аудио в выбранной папке останется."
                 else -> "Удалится запись из библиотеки prorec. Файлы в выбранной папке приложение не тронет."
             }) },
