@@ -11,6 +11,9 @@ import android.media.audiofx.AudioEffect
 import android.media.MediaRecorder.AudioSource
 import android.os.Build
 import android.os.SystemClock
+import android.os.Process
+import java.util.function.LongConsumer
+import kotlin.concurrent.thread
 import java.io.Closeable
 
 fun inputs(context: Context): List<AudioDeviceInfo> =
@@ -185,7 +188,35 @@ internal class Mic(private val context: Context, private val config: Config) : C
             "\nUNPROCESSED · " + (if (raw) "поддерживается" else "не заявлен")
     }
 
-    fun read(buffer: FloatArray): Int {
+    @Volatile private var queue: InputBuffer? = null
+    private var reader: Thread? = null
+
+    /** Leave calibration on the direct path. Only recording has a disk writer that can stall. */
+    fun startBuffered(startFrame: Long, onFrames: LongConsumer) {
+        val fifo = InputBuffer(config.rate * 10, config.channels, startFrame)
+        val block = FloatArray(config.rate / 100 * config.channels)
+        start()
+        queue = fifo
+        reader = thread(name = "prorec input") {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            try {
+                while (queue === fifo) {
+                    val n = readDevice(block)
+                    if (n < 0) { fifo.fail(n); return@thread }
+                    if (n == 0) { Thread.sleep(4); continue }
+                    while (queue === fifo && !fifo.write(block, n)) Thread.sleep(4)
+                    if (queue === fifo) onFrames.accept(fifo.captured)
+                }
+            } catch (_: RuntimeException) {
+                fifo.fail(AudioRecord.ERROR_DEAD_OBJECT)
+            }
+        }
+    }
+
+    fun read(buffer: FloatArray, until: Long = Long.MAX_VALUE): Int =
+        queue?.read(buffer, until) ?: readDevice(buffer)
+
+    private fun readDevice(buffer: FloatArray): Int {
         val r = recorder ?: return AudioRecord.ERROR_DEAD_OBJECT
         val small = shorts ?: return r.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
         val count = r.read(small, 0, small.size, AudioRecord.READ_NON_BLOCKING)
@@ -195,8 +226,11 @@ internal class Mic(private val context: Context, private val config: Config) : C
 
     override fun close() {
         val r = recorder ?: return
-        recorder = null
+        queue = null
         runCatching { r.stop() }
+        reader?.join()
+        reader = null
+        recorder = null
         r.release()
     }
 }

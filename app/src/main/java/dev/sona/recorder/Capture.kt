@@ -17,6 +17,7 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock.elapsedRealtime
 import android.os.SystemClock.elapsedRealtimeNanos
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -45,9 +46,11 @@ class Capture : Service() {
             if (intent?.action == "start") {
                 if (Session.live.value != null || stopping) Session.starting.value = false
             } else if (intent != null && !stopping) {
+                val captured = Session.latestFrame
+                intent.putExtra("boundary", captured)
                 if (intent.action == "stop") startSaving()
                 if (intent.action == "mark" && !intent.hasExtra("frame")) {
-                    intent.putExtra("frame", Session.latestFrame)
+                    intent.putExtra("frame", captured)
                 }
                 commands.offer(intent)
             }
@@ -89,7 +92,7 @@ class Capture : Service() {
         destroyed = true
         if (running) startSaving()
         Session.starting.value = false
-        commands.offer(Intent("stop"))
+        commands.offer(Intent("stop").putExtra("boundary", Session.latestFrame))
         super.onDestroy()
     }
 
@@ -248,7 +251,7 @@ class Capture : Service() {
         }
 
         private fun openInput() {
-            mic.start()
+            mic.startBuffered(signal.frames) { Session.latestFrame = it }
             reportRoute()
             clock.reset(signal.frames)
             quiet.reset(signal.frames)
@@ -272,6 +275,7 @@ class Capture : Service() {
                         }
                     } else {
                         mic.close()
+                        Session.latestFrame = signal.frames
                         paused = true
                     }
                     signal.clearMeters()
@@ -304,7 +308,6 @@ class Capture : Service() {
         private fun process(count: Int) {
             val frame = signal.frames
             val input = signal.input(samples, count)
-            Session.latestFrame = signal.frames
             if (input >= INPUT_PEAK) {
                 val at = frame + firstPeakFrame(samples, count, channels, input = true)
                 if (at >= clippedUntil) mark("Пик на входе", at)
@@ -328,6 +331,41 @@ class Capture : Service() {
                     processor = null
                     mark("Ошибка обработки · оригинал сохранён")
                 }
+            }
+        }
+
+        private fun write(output: FileOutputStream, n: Int, now: Long): Boolean {
+            var saveNow = false
+            check(n % channels == 0) { "Неполный аудиокадр" }
+            if (lostSince != 0L) {
+                mark("Вход восстановлен · возможный пропуск ${now - lostSince} мс")
+                lostSince = 0
+            }
+            lastData = now
+            // NaN or infinity from a driver must not poison the filters or the rest of the take.
+            val bad = replaceInvalidSamples(samples, n)
+            // Keep the clean client samples before processing the monitoring copy.
+            floats.position(0)
+            floats.put(samples, 0, n)
+            output.write(bytes, 0, n * 4)
+            if (bad >= 0) {
+                if (signal.frames >= invalidUntil) {
+                    mark("Сбой входа · неверные отсчёты", signal.frames + bad / channels)
+                    saveNow = true
+                }
+                invalidUntil = signal.frames + 4L * rate
+            }
+            process(n)
+            return saveNow
+        }
+
+        // A button describes the input at the tap, not the last block flushed to disk.
+        // Consume only frames already captured then, even if the microphone kept running.
+        private fun drain(output: FileOutputStream, until: Long) {
+            while (signal.frames < until) {
+                val n = mic.read(samples, until)
+                if (n <= 0) break
+                write(output, n, elapsedRealtime())
             }
         }
 
@@ -389,7 +427,7 @@ class Capture : Service() {
                         openInput()
                         var nextRoute = elapsedRealtime() + 250
                         publish()
-                        while (!destroyed) {
+                        while (true) {
                             var intent = if (paused) commands.take() else commands.poll()
                             if (paused || elapsedRealtime() >= renewAt) {
                                 wake.acquire(30 * 60_000L)
@@ -397,7 +435,9 @@ class Capture : Service() {
                             }
                             var saveNow = paused
                             var remaining = 32
-                            while (intent != null && intent.action != "stop") {
+                            while (intent != null) {
+                                if (!paused) drain(output, intent.getLongExtra("boundary", signal.frames))
+                                if (intent.action == "stop") break
                                 if (intent.action != "gain") saveNow = true
                                 command(intent)
                                 intent = if (--remaining > 0 || stopping) commands.poll() else null
@@ -430,26 +470,7 @@ class Capture : Service() {
                             }
                             val now = elapsedRealtime()
                             if (n > 0) {
-                                check(n % channels == 0) { "Неполный аудиокадр" }
-                                if (lostSince != 0L) {
-                                    mark("Вход восстановлен · возможный пропуск ${now - lostSince} мс")
-                                    lostSince = 0
-                                }
-                                lastData = now
-                                // NaN or infinity from a driver must not poison the filters or the rest of the take.
-                                val bad = replaceInvalidSamples(samples, n)
-                                // Keep the clean client samples before processing the monitoring copy.
-                                floats.position(0)
-                                floats.put(samples, 0, n)
-                                output.write(bytes, 0, n * 4)
-                                if (bad >= 0) {
-                                    if (signal.frames >= invalidUntil) {
-                                        mark("Сбой входа · неверные отсчёты", signal.frames + bad / channels)
-                                        saveNow = true
-                                    }
-                                    invalidUntil = signal.frames + 4L * rate
-                                }
-                                process(n)
+                                if (write(output, n, now)) saveNow = true
                             } else if (n < 0 || now - lastData > 1500) {
                                 if (lostSince == 0L) {
                                     lostSince = lastData
