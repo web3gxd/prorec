@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ProviderInfo
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore.MediaColumns
@@ -23,10 +24,28 @@ class DownloadTest {
         var published = false
         var name = ""
         var deletes = 0
+        var owner: String? = null
+        var path = "Download/prorec/"
+        var offline = false
+        var publishDuringDelete = false
         override fun onCreate() = true
         override fun getType(uri: Uri) = "audio/x-wav"
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
-                           selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+                           selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+            check(!offline)
+            check(uri.lastPathSegment == "1")
+            val columns = checkNotNull(projection)
+            return MatrixCursor(columns).apply {
+                if (output.exists()) addRow(columns.map {
+                    when (it) {
+                        MediaColumns.IS_PENDING -> if (published) 0 else 1
+                        MediaColumns.RELATIVE_PATH -> path
+                        MediaColumns.OWNER_PACKAGE_NAME -> owner
+                        else -> error("Unexpected column $it")
+                    }
+                })
+            }
+        }
         override fun insert(uri: Uri, values: ContentValues?): Uri {
             check(values?.getAsInteger(MediaColumns.IS_PENDING) == 1)
             name = checkNotNull(values).getAsString(MediaColumns.DISPLAY_NAME)
@@ -45,6 +64,9 @@ class DownloadTest {
             return 1
         }
         override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+            check(!offline)
+            if (publishDuringDelete) published = true
+            if (published && selection?.contains(MediaColumns.IS_PENDING) == true) return 0
             deletes++
             return if (output.delete()) 1 else 0
         }
@@ -54,6 +76,7 @@ class DownloadTest {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val root = Files.createTempDirectory(base.cacheDir.toPath(), "downloads-").toFile()
         val fake = Downloads(File(root, "copy"), corrupt)
+        fake.owner = base.packageName
         fake.attachInfo(base, ProviderInfo().apply { authority = "media" })
         val resolver = ContentResolver.wrap(fake)
         val ctx = object : ContextWrapper(base) {
@@ -72,6 +95,7 @@ class DownloadTest {
                 it.write(AudioFiles.waveCaptureHeader(48000, 1, t.frames))
                 it.write(ByteArray(t.frames.toInt() * 4))
             }
+            File(file.parentFile, "take.json").writeText(t.json().toString())
             val saved = file.readBytes()
             run(ctx, fake, t, file)
             assertArrayEquals(saved, file.readBytes())
@@ -220,6 +244,80 @@ class DownloadTest {
         assertFalse(fake.output.exists())
         assertFalse(fake.published)
         assertEquals(1, fake.deletes)
+    }
+
+    private class ProcessStopped : Error()
+
+    private fun interrupt(ctx: Context, file: File) {
+        val error = runCatching {
+            Store.download(ctx, file) { stage, done, _ ->
+                if (done > 0 && stage == "Проверяю копию") throw ProcessStopped()
+            }
+        }.exceptionOrNull()
+        assertTrue(error is ProcessStopped)
+    }
+
+    @Test fun startupCleansAnInterruptedDownloadButNeverTouchesTheOriginal() = sandbox { ctx, fake, _, file ->
+        interrupt(ctx, file)
+        assertTrue(fake.output.exists())
+        assertFalse(fake.published)
+        Store.recover(ctx)
+        assertEquals(1, fake.deletes)
+        assertFalse(fake.output.exists())
+        Store.recover(ctx)
+        assertEquals(1, fake.deletes)
+    }
+
+    @Test fun aPublishedFileOrAnUnrelatedRowIsNeverRemovedOnRestart() {
+        for (case in 0..3) sandbox { ctx, fake, _, file ->
+            interrupt(ctx, file)
+            when (case) {
+                0 -> fake.published = true
+                1 -> fake.owner = "dev.example.different"
+                2 -> fake.path = "Download/another/"
+                3 -> fake.owner = null
+            }
+            Store.recover(ctx)
+            assertEquals(0, fake.deletes)
+            assertArrayEquals(file.readBytes(), fake.output.readBytes())
+        }
+    }
+
+    @Test fun restartRetriesCleanupOnlyForARecordedFailedCopy() = sandbox { ctx, fake, _, file ->
+        interrupt(ctx, file)
+        fake.offline = true
+        Store.recover(ctx)
+        assertTrue(fake.output.exists())
+        fake.offline = false
+        Store.recover(ctx)
+        assertEquals(1, fake.deletes)
+        assertFalse(fake.output.exists())
+        fake.output.writeBytes(byteArrayOf(1))
+        Store.recover(ctx)
+        assertEquals(1, fake.deletes)
+        assertTrue(fake.output.exists())
+    }
+
+    @Test fun publicationWinningTheCleanupRaceKeepsTheFile() = sandbox { ctx, fake, _, file ->
+        interrupt(ctx, file)
+        fake.publishDuringDelete = true
+        Store.recover(ctx)
+        assertTrue(fake.published)
+        assertArrayEquals(file.readBytes(), fake.output.readBytes())
+    }
+
+    @Test fun failedImmediateCleanupIsRetriedOnStartup() = sandbox { ctx, fake, _, file ->
+        fake.offline = true
+        val error = runCatching {
+            Store.download(ctx, file) { stage, done, _ ->
+                if (done > 0 && stage == "Проверяю копию") throw CancellationException()
+            }
+        }.exceptionOrNull()
+        assertTrue(error is CancellationException)
+        assertTrue(fake.output.exists())
+        fake.offline = false
+        Store.recover(ctx)
+        assertFalse(fake.output.exists())
     }
 
     @Test fun brokenInputIsRejectedBeforeInsert() = sandbox { ctx, fake, t, _ ->

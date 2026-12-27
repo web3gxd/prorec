@@ -178,6 +178,7 @@ object Store {
     }
     fun recover(ctx: Context) {
         if (Session.live.value != null) return
+        recoverDownloads(ctx)
         var failed = false
         for (dir in root(ctx).listFiles().orEmpty()) {
             if (!dir.isDirectory) continue
