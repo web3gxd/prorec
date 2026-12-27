@@ -75,7 +75,7 @@ private fun Choice(title: String, description: String, selected: Boolean, choose
 }
 
 @Composable
-private fun Segments(items: List<String>, index: Int, choose: (Int) -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+internal fun Segments(items: List<String>, index: Int, choose: (Int) -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val minWidth = 48.dp + 8.dp * items.maxOf { it.length } * LocalDensity.current.fontScale
     if (maxWidth < minWidth * items.size) {
         Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {

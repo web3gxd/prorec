@@ -403,6 +403,8 @@ private fun TransportRow(
     val app=ctx.applicationContext
     val colors=MaterialTheme.colorScheme
     val t = initial
+    var markerGroup by rememberSaveable(t.id) { mutableStateOf(MarkerGroup.ALL) }
+    val rows = remember(t.marks, markerGroup) { MarkerRows(t.marks, markerGroup) }
     var modal by rememberSaveable(t.id){mutableStateOf("")}
     var index by rememberSaveable(t.id){mutableIntStateOf(-1)}
     var frame by rememberSaveable(t.id) { mutableLongStateOf(startFrame.coerceIn(0L, t.frames)) }
@@ -513,7 +515,7 @@ private fun TransportRow(
                     val progress = cursor.toFloat() / t.frames.coerceAtLeast(1L)
                     Wave(t.peaks, Modifier.fillMaxWidth().padding(vertical = 10.dp).height(102.dp).pointerInput(t.frames) {
                         detectTapGestures { seek((t.frames * (it.x.toDouble() / size.width)).roundToLong()) }
-                    }, marks = t.marks, end = t.frames, rate = rate, position = progress)
+                    }, marks = rows.points, end = t.frames, rate = rate, position = progress)
                     Slider(
                         rememberControlledSlider(progress),
                         { dragging = (it.toDouble() * t.frames).roundToLong().coerceIn(0L, t.frames) },
@@ -595,28 +597,29 @@ private fun TransportRow(
                 }
             }
             item {
-                val manual = remember(t.marks) { t.manualCount }
-                val automatic = t.marks.size - manual
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val tight = maxWidth < 282.dp * LocalDensity.current.fontScale
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Метки · $manual", fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
-                            if (automatic > 0) Text("Авто · $automatic", color = colors.onSurfaceVariant, fontSize = 14.sp)
-                        }
+                        Text("Метки · ${rows.points.size}", Modifier.weight(1f),
+                            fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
                         if (tight) CircleAction("history", "История усиления", { open("history") })
                         else TextButton({ open("history") }) { Text("История gain") }
                     }
                 }
             }
-            itemsIndexed(t.marks) { i, m ->
+            if (rows.mixed) item {
+                Segments(MarkerGroup.entries.map { it.label }, markerGroup.ordinal) {
+                    markerGroup = MarkerGroup.entries[it]
+                }
+            }
+            itemsIndexed(rows.points) { i, m ->
                 val time = frameClock(m.frame, t.config.rate)
                 Box(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)
                         .clickable(onClickLabel = "Перейти к метке", role = Role.Button) { jump(m.frame) }
                         .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
                 ) {
-                    MarkerCaption(m, time) { index = i; open("mark") }
+                    MarkerCaption(m, time) { index = rows.sourceIndex(i); open("mark") }
                 }
             }
             item{
@@ -671,6 +674,7 @@ private fun TransportRow(
             val m=t.marks.getOrNull(index)
             val at = m?.frame ?: frame.coerceIn(0L, (t.frames - 1).coerceAtLeast(0L))
             MarkEditor(at, t.config.rate, { mark ->
+                if (!markerGroup.includes(mark)) markerGroup = MarkerGroup.ALL
                 val updated = t.marks.toMutableList()
                 if (m == null) updated.add(mark) else updated[index] = mark
                 save(t.copy(marks = updated.sortedBy { it.frame }))
