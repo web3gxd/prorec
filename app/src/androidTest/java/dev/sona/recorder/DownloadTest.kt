@@ -77,6 +77,92 @@ class DownloadTest {
         }
     }
 
+    @Test fun wavMixCanGoStraightToDownloadsWithoutStagingTheEntireTake() {
+        for (format in listOf("WAV16", "WAV24", "WAV32")) sandbox { ctx, fake, t, _ ->
+            val voiced = t.copy(offset = 2f)
+            Store.downloadExport(ctx, voiced, processed = true, fmt = format)
+            assertTrue(fake.published)
+            assertEquals("Интервью_mix.wav", fake.name)
+            assertTrue(AudioFiles.verify(fake.output, format, 48000, 1, t.frames))
+        }
+    }
+
+    @Test fun resolveBundleHasMatchingAudioAndMarksEvenWithNoShareCache() {
+        for (mix in listOf(false, true)) sandbox { ctx, fake, t, original ->
+            val marked = t.copy(marks = listOf(Mark(48000, "Сцена 2", "note"), Mark(96000, "Тихо", "auto")))
+            Store.downloadExport(ctx, marked, processed = mix, resolve = true, fmt = "WAV24")
+            assertTrue(fake.published)
+            val base = if (mix) "Интервью_mix" else "Интервью"
+            assertEquals("${base}_Resolve.zip", fake.name)
+            java.util.zip.ZipFile(fake.output).use { zip ->
+                assertEquals(3, zip.size())
+                val media = checkNotNull(zip.getEntry("$base.wav"))
+                val audio = zip.getInputStream(media).use { it.readBytes() }
+                if (!mix) assertArrayEquals(original.readBytes(), audio) else {
+                    val rendered = File(fake.output.parentFile, "probe.wav").apply { writeBytes(audio) }
+                    assertTrue(AudioFiles.verify(rendered, "WAV24", 48000, 1, t.frames))
+                }
+                val xml = zip.getInputStream(zip.getEntry("$base.xml")).bufferedReader().use { it.readText() }
+                assertTrue(xml.contains("Сцена 2"))
+                assertFalse(xml.contains("Тихо"))
+                assertTrue(xml.contains("prorec audio ${media.size} ${media.crc.toString(16).padStart(8, '0')}"))
+                assertTrue(zip.getEntry("$base.edl").size > 0)
+            }
+        }
+    }
+
+    @Test fun incompleteMixIsNeverPublished() {
+        for (resolve in listOf(false, true)) {
+            sandbox(corrupt = true) { ctx, fake, t, _ ->
+                assertTrue(runCatching {
+                    Store.downloadExport(ctx, t, processed = true, resolve = resolve, fmt = "WAV16")
+                }.isFailure)
+                assertFalse(fake.published)
+                assertEquals(1, fake.deletes)
+                assertFalse(fake.output.exists())
+            }
+            sandbox { ctx, fake, t, _ ->
+                val problem = runCatching {
+                    Store.downloadExport(ctx, t, processed = true, resolve = resolve, fmt = "WAV24") { stage, done, _ ->
+                        if (stage == "Обрабатываю звук" && done > 0) throw CancellationException()
+                    }
+                }.exceptionOrNull()
+                assertTrue(problem is CancellationException)
+                assertFalse(fake.published)
+                assertFalse(fake.output.exists())
+            }
+        }
+    }
+
+    @Test fun nonSilentStereoDownloadsMatchTheSameShareRenderer() {
+        for (format in listOf("WAV16", "WAV24", "WAV32", "FLAC")) sandbox { ctx, fake, _, _ ->
+            val t = Store.newTake(Config(channels = 2)).copy(title = "Репортаж", frames = 10001, offset = 4f)
+            val file = File(Store.raw(ctx, t.id).parentFile, t.basename + ".wav")
+            file.outputStream().buffered().use { out ->
+                out.write(AudioFiles.waveCaptureHeader(48000, 2, t.frames))
+                val bytes = java.nio.ByteBuffer.allocate(t.frames.toInt() * 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                for (n in 0 until t.frames.toInt()) {
+                    bytes.putFloat((n % 400 - 200) / 800f)
+                    bytes.putFloat((n % 300 - 150) / -1200f)
+                }
+                out.write(bytes.array())
+            }
+            val saved = file.readBytes()
+            Store.downloadExport(ctx, t, processed = true, fmt = format)
+            assertTrue(fake.published)
+            assertTrue(AudioFiles.verify(fake.output, format, 48000, 2, t.frames))
+            val render = File(fake.output.parentFile, "render")
+            TakeStream(file, t, mix = true).use { signal ->
+                AudioFiles.encodePcm(file, render, format, 48000, 2, t.frames) { buffer, count ->
+                    signal.read(buffer, count)
+                }
+            }
+            assertArrayEquals(render.readBytes(), fake.output.readBytes())
+            assertArrayEquals(saved, file.readBytes())
+            assertTrue(File(ctx.cacheDir, "source").listFiles().isNullOrEmpty())
+        }
+    }
+
     @Test fun downloadsOriginalWithoutAnExtraFile() = sandbox { ctx, fake, t, file ->
         val progress = mutableSetOf<Long>()
         Store.downloadOriginal(ctx, t) { _, done, total -> if (done in 1 until total) progress += done }

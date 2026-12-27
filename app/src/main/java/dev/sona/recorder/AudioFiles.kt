@@ -49,6 +49,26 @@ object AudioFiles {
         verifyProgress: LongConsumer? = null,
         read: (FloatArray, Int) -> Int
     ) {
+        val originalBytes = source.length()
+        writeSafe(source, dest) { temp ->
+            temp.outputStream().buffered().use { out ->
+                streamPcm(out, format, rate, channels, frames, read)
+            }
+            check(source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
+            if (format == "FLAC" && frames > 4096) finishFlac(temp, frames)
+            check(verify(temp, format, rate, channels, frames, verifyProgress)) { "Кодер не сохранил запись полностью" }
+        }
+    }
+
+    /** The entire WAV header is known up front, including RF64 size and odd-byte padding. */
+    internal fun streamWave(out: OutputStream, format: String, rate: Int, channels: Int, frames: Long,
+                            read: (FloatArray, Int) -> Int) {
+        require(format != "FLAC")
+        streamPcm(out, format, rate, channels, frames, read)
+    }
+
+    private fun streamPcm(out: OutputStream, format: String, rate: Int, channels: Int, frames: Long,
+                          read: (FloatArray, Int) -> Int) {
         require(rate in 8000..384000 && channels in 1..2)
         require(frames in 1..(Long.MAX_VALUE - 94) / (4 * channels))
         val bits = when (format) {
@@ -57,71 +77,64 @@ object AudioFiles {
             "WAV16" -> 16
             else -> error("Неизвестный формат $format")
         }
-        val originalBytes = source.length()
-        writeSafe(source, dest) { temp ->
-            val samples = FloatArray(BLOCK)
-            var remaining = frames
-            fun pull(capacity: Int): Int {
-                val count = minOf(remaining, (minOf(capacity, BLOCK) / channels).toLong()).toInt() * channels
-                check(count > 0 && read(samples, count) == count) { "Неполный блок аудио" }
-                remaining -= count / channels
-                return count
-            }
-            temp.outputStream().buffered().use { out ->
-                if (format == "FLAC" && frames <= 4096) {
-                    pull(BLOCK)
-                    out.write(singleFlac(samples, frames.toInt(), rate, channels))
-                } else if (format == "FLAC") {
-                    val spec = MediaFormat.createAudioFormat(FLAC, rate, channels).apply {
-                        setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
-                        setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
-                    }
-                    val codec = MediaCodec.createEncoderByType(FLAC)
-                    var headerWritten = false
-                    pump(codec, spec, { buf, info ->
-                        info.presentationTimeUs = (frames - remaining) * 1_000_000L / rate
-                        val n = pull(buf.capacity() / 4)
-                        // Supply exact 24-bit values so a codec's halfway rounding policy cannot
-                        // change the PCM relative to WAV24. Each value is representable in float32.
-                        for (i in 0 until n) {
-                            samples[i] = quantize(samples[i], PCM24_SCALE) / PCM24_SCALE.toFloat()
-                        }
-                        buf.order(LITTLE_ENDIAN).asFloatBuffer().put(samples, 0, n)
-                        info.size = n * 4
-                        if (remaining == 0L) info.flags = EOS
-                    }, { buf, config ->
-                        if (config && headerWritten) return@pump
-                        if (!headerWritten) {
-                            check(config) { "Нет заголовка FLAC" }
-                            headerWritten = true
-                        }
-                        out.writeBuffer(buf)
-                    })
-                } else {
-                    val data = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
-                    val floats = data.asFloatBuffer()
-                    out.write(wavHeader(rate, channels, bits, frames))
-                    while (remaining > 0) {
-                        val n = pull(BLOCK)
-                        data.clear()
-                        when (bits) {
-                            32 -> { floats.position(0); floats.put(samples, 0, n) }
-                            16 -> for (i in 0 until n) data.putShort(quantize(samples[i], 32768).toShort())
-                            24 -> for (i in 0 until n) {
-                                val v = quantize(samples[i], PCM24_SCALE)
-                                data.putShort(v.toShort())
-                                data.put((v shr 16).toByte())
-                            }
-                        }
-                        out.write(data.array(), 0, n * bits / 8)
-                    }
-                    if ((frames * channels * (bits / 8)) % 2 != 0L) out.write(0)
-                }
-            }
-            check(remaining == 0L && source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
-            if (format == "FLAC" && frames > 4096) finishFlac(temp, frames)
-            check(verify(temp, format, rate, channels, frames, verifyProgress)) { "Кодер не сохранил запись полностью" }
+        val samples = FloatArray(BLOCK)
+        var remaining = frames
+        fun pull(capacity: Int): Int {
+            val count = minOf(remaining, (minOf(capacity, BLOCK) / channels).toLong()).toInt() * channels
+            check(count > 0 && read(samples, count) == count) { "Неполный блок аудио" }
+            remaining -= count / channels
+            return count
         }
+        if (format == "FLAC" && frames <= 4096) {
+            pull(BLOCK)
+            out.write(singleFlac(samples, frames.toInt(), rate, channels))
+        } else if (format == "FLAC") {
+            val spec = MediaFormat.createAudioFormat(FLAC, rate, channels).apply {
+                setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+                setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
+            }
+            val codec = MediaCodec.createEncoderByType(FLAC)
+            var headerWritten = false
+            pump(codec, spec, { buf, info ->
+                info.presentationTimeUs = (frames - remaining) * 1_000_000L / rate
+                val n = pull(buf.capacity() / 4)
+                // Supply exact 24-bit values so a codec's halfway rounding policy cannot
+                // change the PCM relative to WAV24. Each value is representable in float32.
+                for (i in 0 until n) {
+                    samples[i] = quantize(samples[i], PCM24_SCALE) / PCM24_SCALE.toFloat()
+                }
+                buf.order(LITTLE_ENDIAN).asFloatBuffer().put(samples, 0, n)
+                info.size = n * 4
+                if (remaining == 0L) info.flags = EOS
+            }, { buf, config ->
+                if (config && headerWritten) return@pump
+                if (!headerWritten) {
+                    check(config) { "Нет заголовка FLAC" }
+                    headerWritten = true
+                }
+                out.writeBuffer(buf)
+            })
+        } else {
+            val data = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
+            val floats = data.asFloatBuffer()
+            out.write(wavHeader(rate, channels, bits, frames))
+            while (remaining > 0) {
+                val n = pull(BLOCK)
+                data.clear()
+                when (bits) {
+                    32 -> { floats.position(0); floats.put(samples, 0, n) }
+                    16 -> for (i in 0 until n) data.putShort(quantize(samples[i], 32768).toShort())
+                    24 -> for (i in 0 until n) {
+                        val v = quantize(samples[i], PCM24_SCALE)
+                        data.putShort(v.toShort())
+                        data.put((v shr 16).toByte())
+                    }
+                }
+                out.write(data.array(), 0, n * bits / 8)
+            }
+            if ((frames * channels * (bits / 8)) % 2 != 0L) out.write(0)
+        }
+        check(remaining == 0L) { "Кодер не сохранил запись полностью" }
     }
 
     /** Reads only the container header, leaving ownership of the stream with the caller. */

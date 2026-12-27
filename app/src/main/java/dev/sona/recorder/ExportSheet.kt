@@ -99,7 +99,6 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         val run = RunningExport(token, share, Session.status.value)
         runningExport.value = run
         Session.tasks.launch(Dispatchers.IO) {
-            var discard: File? = null
             val update: ExportProgress = { stage, done, total ->
                 if (run.cancelled.get()) throw CancellationException()
                 val percent = if (total > 0) ((done.toDouble() / total) * 100).toInt().coerceIn(0, 100) else -1
@@ -109,20 +108,11 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 }
             }
             try {
-                val shareFile = if (!share && !processed && !resolve) {
-                    Store.downloadOriginal(app, t, update)
-                    null
+                val shareFile = if (share) {
+                    Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
                 } else {
-                    val file = Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
-                    discard = file
-                    update("Завершаю экспорт", 0, 0)
-                    if (share) {
-                        discard = null
-                        file
-                    } else {
-                        Store.download(app, file, progress = update)
-                        null
-                    }
+                    Store.downloadExport(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
+                    null
                 }
                 Session.status.value = if (share) "" else "Сохранено в «Загрузки/prorec»"
                 completedExport.value = ExportResult(token, shareFile)
@@ -139,7 +129,6 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 Session.status.value = message
                 completedExport.value = ExportResult(token, error = message)
             } finally {
-                discard?.let { it.delete(); it.parentFile?.delete() }
                 runningExport.value = null
                 Session.busy.value = false
             }

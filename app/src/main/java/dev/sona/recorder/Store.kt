@@ -1,15 +1,14 @@
 package dev.sona.recorder
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.provider.MediaStore
 import android.system.Os
 import android.system.StructStat
 import android.util.AtomicFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.*
@@ -232,112 +231,126 @@ object Store {
         }
     }
 
+    /** Compose one media entry without staging a second copy next to the finished ZIP. */
+    private fun archive(
+        out: OutputStream, file: File, t: Take, fps: Double, tc: String, includeAuto: Boolean,
+        writeAudio: (OutputStream) -> Unit
+    ) {
+        ZipOutputStream(out).use { zip ->
+            zip.setLevel(0)
+            val media = ZipEntry(file.name)
+            zip.putNextEntry(media)
+            writeAudio(zip)
+            zip.closeEntry()
+            check(media.size > 0 && media.crc >= 0)
+            val marks = t.marks.filter { includeAuto || it.kind != "auto" }
+            val parts = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc, media)
+            for (part in parts) {
+                val entry = ZipEntry(part.name)
+                zip.putNextEntry(entry)
+                part.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+                check(entry.size == part.length() && entry.crc >= 0)
+                part.delete()
+            }
+        }
+    }
+
+    private fun writeMixWave(t: Take, source: File, out: OutputStream, format: String, progress: ExportProgress) {
+        val size = source.length()
+        val c = t.config
+        TakeStream(source, t, mix = true).use { stream ->
+            AudioFiles.streamWave(out, format, c.rate, c.channels, t.frames) { buffer, count ->
+                progress("Обрабатываю звук", stream.position, t.frames)
+                stream.read(buffer, count)
+            }
+        }
+        check(source.length() == size) { "Размер исходника изменился при экспорте" }
+        progress("Обрабатываю звук", t.frames, t.frames)
+    }
+
+    private fun copyMedia(file: File, out: OutputStream, stage: String, progress: ExportProgress) {
+        val size = file.length()
+        val copied = file.inputStream().use { input ->
+            input.copyAudio(out) { progress(stage, it, size) }
+        }
+        check(copied == size && size > 0 && file.length() == size) { "Исходник изменился при экспорте" }
+    }
+
     fun export(
         ctx: Context, t: Take, processed: Boolean, resolve: Boolean = false, fps: Double = 25.0,
         tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format,
         progress: ExportProgress = { _, _, _ -> }
-    ): File {
-        val dir = File(ctx.cacheDir, "share/" + UUID.randomUUID())
-        check(dir.mkdirs()) { "Нет места для экспорта" }
-        val extension = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
-        val base = exportBasename(t.title, t.basename)
-        val file = File(dir, base + (if (processed) "_mix" else "") + "." + extension)
+    ): File = checkNotNull(deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, true, progress))
+
+    fun downloadExport(
+        ctx: Context, t: Take, processed: Boolean, resolve: Boolean = false, fps: Double = 25.0,
+        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format,
+        progress: ExportProgress = { _, _, _ -> }
+    ) {
+        deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, false, progress)
+    }
+
+    private fun deliver(
+        ctx: Context, t: Take, processed: Boolean, resolve: Boolean, fps: Double, tc: String,
+        includeAuto: Boolean, fmt: String, share: Boolean, progress: ExportProgress
+    ): File? {
+        val dir = File(ctx.cacheDir, (if (share) "share/" else "source/export-") + UUID.randomUUID())
+        val ext = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
+        val base = exportBasename(t.title, t.basename) + if (processed) "_mix" else ""
+        val file = File(dir, "$base.$ext")
+        val target = if (resolve) File(dir, "${base}_Resolve.zip") else file
+        val stageFlac = processed && fmt == "FLAC"
+        var keep = false
         try {
+            if (share || resolve || stageFlac) check(dir.mkdirs()) { "Нет места для экспорта" }
             return withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
-                if (processed) render(t, source, file, fmt, progress)
-                if (resolve) {
-                    // For a dry take stream the original directly into the archive, without a second copy.
-                    if (!processed) verifyOriginal(source, t, progress)
-                    val media = if (processed) file else source
-                    val marks = t.marks.filter { includeAuto || it.kind != "auto" }
-                    val zip = File(dir, file.nameWithoutExtension + "_Resolve.zip")
-                    val parts = ZipOutputStream(zip.outputStream().buffered()).use { z ->
-                        z.setLevel(0)
-                        val size = media.length()
-                        val entry = ZipEntry(file.name)
-                        z.putNextEntry(entry)
-                        val bytes = media.inputStream().use { input ->
-                            input.copyAudio(z) { progress("Собираю архив", it, size) }
-                        }
-                        check(bytes == size && size > 0) { "Исходник изменился при экспорте" }
-                        z.closeEntry()
-                        // The ZIP writer has already counted the bytes and computed the CRC for us.
-                        check(entry.size == size && entry.crc >= 0)
-                        val markers = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc, entry)
-                        for (part in markers) {
-                            z.putNextEntry(ZipEntry(part.name))
-                            part.inputStream().use { it.copyTo(z) }
-                            z.closeEntry()
-                        }
-                        markers
+                // STREAMINFO needs a seek and the FLAC decoder validates the finished file.
+                if (stageFlac) render(t, source, file, fmt, progress)
+                if (!processed) verifyOriginal(source, t, progress)
+                fun audio(out: OutputStream) {
+                    when {
+                        processed && !stageFlac -> writeMixWave(t, source, out, fmt, progress)
+                        else -> copyMedia(if (stageFlac) file else source, out, when {
+                            resolve -> "Собираю архив"
+                            share -> "Копирую оригинал"
+                            else -> "Сохраняю в загрузки"
+                        }, progress)
                     }
-                    java.util.zip.ZipFile(zip).use { z ->
-                        check(z.getEntry(file.name)?.size == media.length())
-                        check(parts.all { z.getEntry(it.name)?.size == it.length() })
-                    }
-                    if (processed) file.delete()
-                    parts.forEach { it.delete() }
-                    zip
-                } else {
-                    if (!processed) {
-                        val size = source.length()
-                        source.inputStream().use { input ->
-                            file.outputStream().use { out ->
-                                val bytes = input.copyAudio(out) { progress("Копирую оригинал", it, size) }
-                                check(size > 0 && bytes == size) { "Неполная копия исходника" }
-                            }
-                        }
-                        verifyOriginal(file, t, progress)
-                    }
-                    file
                 }
+                fun write(out: OutputStream) {
+                    if (resolve) archive(out, file, t, fps, tc, includeAuto, ::audio) else audio(out)
+                }
+                if (!share) {
+                    publishDownload(ctx, target.name, progress, ::write)
+                    return@withSource null
+                }
+                if (!stageFlac || resolve) target.outputStream().buffered(128 * 1024).use(::write)
+                when {
+                    resolve -> {
+                        java.util.zip.ZipFile(target).use { zip ->
+                            check(zip.size() == 3 && zip.getEntry(file.name).size > 0)
+                            check(zip.getEntry("$base.xml").size > 0 && zip.getEntry("$base.edl").size > 0)
+                        }
+                        if (stageFlac) file.delete()
+                    }
+                    !processed -> verifyOriginal(file, t, progress)
+                    !stageFlac -> check(AudioFiles.verify(file, fmt, t.config.rate, t.config.channels, t.frames))
+                }
+                progress("Завершаю экспорт", 0, 0)
+                keep = true
+                target
             }
-        } catch (e: Exception) {
-            dir.deleteRecursively()
-            throw e
+        } finally {
+            if (!keep && dir.exists()) dir.deleteRecursively()
         }
     }
 
-    fun downloadOriginal(ctx: Context, t: Take, progress: ExportProgress = { _, _, _ -> }) {
-        val name = exportBasename(t.title, t.basename) + "." + t.ext
-        withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
-            verifyOriginal(source, t, progress)
-            download(ctx, source, name, progress)
-        }
-    }
+    fun downloadOriginal(ctx: Context, t: Take, progress: ExportProgress = { _, _, _ -> }) =
+        downloadExport(ctx, t, processed = false, progress = progress)
 
-    fun download(ctx: Context, file: File, name: String = file.name, progress: ExportProgress = { _, _, _ -> }) {
-        val cr = ctx.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, when (name.substringAfterLast('.')) {
-                "zip" -> "application/zip"
-                "flac" -> "audio/flac"
-                else -> "audio/x-wav"
-            })
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/prorec")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+    fun download(ctx: Context, file: File, name: String = file.name, progress: ExportProgress = { _, _, _ -> }) =
+        publishDownload(ctx, name, progress) { out ->
+            copyMedia(file, out, "Сохраняю в загрузки", progress)
         }
-        val uri = checkNotNull(cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-        try {
-            val size = file.length()
-            check(size > 0)
-            val sent = checkNotNull(cr.openOutputStream(uri)).use { out ->
-                file.inputStream().use { input ->
-                    digest(input, size, out) { progress("Сохраняю в загрузки", it, size) }
-                }
-            }
-            val stored = checkNotNull(cr.openInputStream(uri)).use { input ->
-                digest(input, size) { progress("Проверяю копию", it, size) }
-            }
-            check(sent.contentEquals(stored)) { "Копия не совпадает с исходником" }
-            progress("Публикую файл", size, size)
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            check(cr.update(uri, values, null, null) > 0)
-        } catch (e: Exception) {
-            runCatching { cr.delete(uri, null, null) }
-            throw e
-        }
-    }
 }
