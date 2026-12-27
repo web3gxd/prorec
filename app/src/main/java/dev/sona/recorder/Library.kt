@@ -10,6 +10,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.core.net.toUri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -152,11 +156,100 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
     }
 }
 
-@Composable fun MarkEditor(accept:(String,String)->Unit,close:()->Unit,existing:Mark?=null,remove:(()->Unit)?=null){
+@Composable
+private fun MarkerTiming(
+    at: Long, end: Long, rate: Int, position: Long?, fields: List<String>,
+    edit: (Int, String) -> Unit, move: (Long) -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    val scale = LocalDensity.current.fontScale
+    val stamp = position?.let { frameClock(it, rate) } ?: "Проверь время"
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Уточнить время метки") {
+            expanded = !expanded
+            focus.clearFocus()
+        }.heightIn(min = 52.dp).padding(horizontal = 15.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph("history", 20, colors.primary)
+            Text(stamp, Modifier.weight(1f), color = if (position == null) colors.error else colors.onSurface,
+                fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            if (scale <= 1.25f) Text("Время", color = colors.onSurfaceVariant, fontSize = 14.sp)
+            Glyph(if (expanded) "alt-arrow-up" else "alt-arrow-down", 18, colors.primary)
+        }
+        if (expanded) {
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                val limit = markerFields(end, rate)
+                val names = listOf("ч", "мин", "с", "мс")
+                val descriptions = listOf("Часы", "Минуты", "Секунды", "Миллисекунды")
+                val first = if (end < 3600L * rate && maxWidth >= 235.dp * scale) 1 else 0
+                val columns = if (maxWidth >= 78.dp * scale * (4 - first)) 4 - first else 2
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (indices in (first..3).chunked(columns)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (i in indices) {
+                                val value = fields[i]
+                                var selected by remember(i) { mutableStateOf(TextRange(value.length)) }
+                                OutlinedTextField(
+                                    value = TextFieldValue(value, selected),
+                                    onValueChange = { field ->
+                                        if (field.text.length <= limit[i].length && field.text.all { it in '0'..'9' }) {
+                                            selected = field.selection
+                                            if (value != field.text) edit(i, field.text)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                        .semantics { contentDescription = descriptions[i] }
+                                        .onFocusChanged { if (it.isFocused) selected = TextRange(0, value.length) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center),
+                                    label = { Text(names[i]) }, shape = RoundedCornerShape(15.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number,
+                                        imeAction = if (i == 3) ImeAction.Done else ImeAction.Next),
+                                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
+                                )
+                            }
+                        }
+                    }
+                    if (position == null) Text("Укажи время от начала до " + frameClock(end, rate),
+                        fontSize = 13.sp, color = colors.error)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        for (sign in listOf(-1, 1)) {
+                            TextButton({
+                                focus.clearFocus()
+                                if (position != null) move(nudgeMarker(position, sign, rate, end))
+                            }, enabled = position != null && if (sign < 0) position > 0 else position < end,
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text(if (sign < 0) "−100 мс" else "+100 мс")
+                            }
+                        }
+                        TextButton({ focus.clearFocus(); move(at) }, enabled = at != position || fields != markerFields(at, rate),
+                            contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Сбросить") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MarkEditor(
+    at: Long, rate: Int, accept: (Mark) -> Unit, close: () -> Unit, end: Long? = null,
+    existing: Mark? = null, remove: (() -> Unit)? = null
+) {
+    var reference by rememberSaveable(at) { mutableLongStateOf(at) }
+    var fields by rememberSaveable(at) { mutableStateOf(markerFields(at, rate)) }
+    val position = if (end == null) at else markerPosition(fields, reference, rate, end)
     var kind by rememberSaveable{mutableStateOf(existing?.kind?:"note")}
     var label by rememberSaveable{mutableStateOf(existing?.label?:"")}
     Sheet(if(existing==null)"Новая метка" else "Изменить метку",close){
         OutlinedTextField(label,{label=it.take(100)},Modifier.fillMaxWidth(),placeholder={Text("Название метки")},singleLine=true,shape=RoundedCornerShape(18.dp))
+        if (end == null) {
+            Text("Позиция · " + frameClock(at, rate), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else MarkerTiming(at, end, rate, position, fields,
+            edit = { i, value -> fields = fields.mapIndexed { index, old -> if (i == index) value else old } },
+            move = { reference = it; fields = markerFields(it, rate) })
         val choices = if (existing?.kind == "auto") mapOf("auto" to "Событие диктофона") + types else types
         Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((k, v) in choices) {
@@ -176,8 +269,9 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
             }
         }
         val confirm = @Composable { modifier: Modifier ->
-            Button({ accept(kind, label.trim().ifBlank { choices[kind] ?: "Метка" }) },
-                modifier.heightIn(min = 52.dp)) { Text("Сохранить") }
+            Button({
+                if (position != null) accept(Mark(position, label.trim().ifBlank { choices[kind] ?: "Метка" }, kind))
+            }, modifier.heightIn(min = 52.dp), enabled = position != null) { Text("Сохранить") }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (remove == null) confirm(Modifier.fillMaxWidth())
@@ -549,11 +643,17 @@ private fun TransportRow(
         "preset"->PresetSheet(t.config.recipe,{save(t.copy(config=t.config.copy(recipe=it)));mix=!it.bypass;close()},close,t.config.rate)
         "mark"->{
             val m=t.marks.getOrNull(index)
-            MarkEditor({kind,label->
-                val mark=Mark(m?.frame?:frame.coerceIn(0L, (t.frames-1).coerceAtLeast(0L)),label,kind)
-                save(t.copy(marks=(t.marks.filterIndexed{i,_->i!=index}+mark).sortedBy{it.frame}))
+            val at = m?.frame ?: frame.coerceIn(0L, (t.frames - 1).coerceAtLeast(0L))
+            MarkEditor(at, t.config.rate, { mark ->
+                val updated = t.marks.toMutableList()
+                if (m == null) updated.add(mark) else updated[index] = mark
+                save(t.copy(marks = updated.sortedBy { it.frame }))
+                if (mark.frame != at) frame = mark.frame
                 close()
-            },close,m,if(m==null)null else {{save(t.copy(marks=t.marks.filterIndexed{i,_->i!=index}));close()}})
+            }, close, t.frames, m, if (m == null) null else ({
+                save(t.copy(marks = t.marks.filterIndexed { i, _ -> i != index }))
+                close()
+            }))
         }
         "export","resolve"->ExportSheet(t,modal=="resolve",close)
         "delete"->AlertDialog(onDismissRequest=close,title={Text("Удалить запись?")},

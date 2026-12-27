@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InputSelectionTest {
+    @Test fun anUnknownInputPathMustNotBeAdvertisedAsUnprocessed() {
+        assertEquals("Источник · MIC (запрошен)\nЭффекты Android · нет данных",
+            pathDescription("MIC", null, null))
+        assertEquals("Источник · VOICE_RECOGNITION\nЭффекты Android · не заявлены",
+            pathDescription("VOICE_RECOGNITION", "VOICE_RECOGNITION", emptyList()))
+        assertEquals("Источник · MIC (запрошен CAMCORDER)\nЭффекты Android · AGC, NS, Voice Focus",
+            pathDescription("CAMCORDER", "MIC", listOf("AGC", "NS", "AGC", " Voice\nFocus ")))
+        assertEquals("Источник · MIC\nЭффекты Android · неизвестный эффект",
+            pathDescription("MIC", "MIC", listOf("  ")))
+    }
+
     private val builtIn = InputPort(1, 15, "Встроенный", "")
     private val usb = InputPort(28, 11, "USB · Приёмник", "card=1")
     private val twin = usb.copy(id = 29, address = "card=2")

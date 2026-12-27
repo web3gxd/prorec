@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.audiofx.AudioEffect
 import android.media.MediaRecorder.AudioSource
 import android.os.Build
 import android.os.SystemClock
@@ -163,10 +164,21 @@ internal class Mic(private val context: Context, private val config: Config) : C
             fallback -> "Выбранный вход отключён · " + inputLabel(routed)
             else -> ""
         }
-        val src = sourceName(active?.audioSource ?: r.audioSource)
+        // Inspect only the enabled capture stream. Merely opening an effect can change the input.
+        val effects = runCatching {
+            active?.effects?.map { effect ->
+                when (effect.type) {
+                    AudioEffect.EFFECT_TYPE_AGC -> "AGC"
+                    AudioEffect.EFFECT_TYPE_AEC -> "AEC"
+                    AudioEffect.EFFECT_TYPE_NS -> "NS"
+                    else -> effect.name.orEmpty()
+                }
+            }
+        }.getOrNull()
+        val path = pathDescription(sourceName(r.audioSource), active?.audioSource?.let(::sourceName), effects)
         val bufferMs = r.bufferSizeInFrames * 1000L / r.sampleRate
         info = "Устройство · " + (active?.format?.describe() ?: "нет данных") +
-            "\nПриложение · " + r.format.describe() + "\nИсточник · $src" +
+            "\nПриложение · " + r.format.describe() + "\n$path" +
             "\nБуфер AudioRecord · $bufferMs мс" +
             "\nUNPROCESSED · " + (if (raw) "поддерживается" else "не заявлен")
     }

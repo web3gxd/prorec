@@ -3,6 +3,22 @@ package dev.sona.recorder
 /** Android port IDs can change on reconnect. Addresses here are only in memory. */
 internal data class InputPort(val id: Int, val type: Int, val label: String, val address: String)
 
+/** Enabled effects reported by Android need not include processing inside a microphone. */
+internal fun pathDescription(client: String, active: String?, effects: List<String>?): String {
+    val source = when (active) {
+        null -> "$client (запрошен)"
+        client -> active
+        else -> "$active (запрошен $client)"
+    }
+    val processing = when {
+        effects == null -> "нет данных"
+        effects.isEmpty() -> "не заявлены"
+        else -> effects.map { it.trim().replace(Regex("\\s+"), " ").take(64).ifBlank { "неизвестный эффект" } }
+            .distinct().joinToString(", ", limit = 6)
+    }
+    return "Источник · $source\nЭффекты Android · $processing"
+}
+
 internal class InputSelection(private val id: Int, name: String) {
     var label = name
         private set

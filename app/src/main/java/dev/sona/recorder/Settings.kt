@@ -39,7 +39,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val sources = linkedMapOf(
-    AudioSource.UNPROCESSED to ("Без обработки" to "UNPROCESSED · минимум системных эффектов"),
+    AudioSource.UNPROCESSED to ("Минимум обработки" to "UNPROCESSED · запрос исходного сигнала"),
     AudioSource.VOICE_RECOGNITION to ("Для речи" to "VOICE_RECOGNITION · обработка зависит от устройства"),
     AudioSource.MIC to ("Стандартный" to "MIC · настройка производителя"),
     AudioSource.CAMCORDER to ("Камера" to "CAMCORDER · звук при съёмке видео")
@@ -139,7 +139,7 @@ private fun InputOptions(c: Config, change: (Config) -> Unit) {
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         sources.forEach { (id, option) ->
             val note = if (id == AudioSource.UNPROCESSED && !raw)
-                "Не заявлен устройством. Используем режим для речи." else option.second
+                "UNPROCESSED не заявлен. Запросим VOICE_RECOGNITION." else option.second
             Choice(option.first, note, c.source == id) { change(c.copy(source = id)) }
         }
     }

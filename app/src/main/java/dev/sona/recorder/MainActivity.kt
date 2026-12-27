@@ -184,7 +184,14 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
         "preset"->PresetSheet(c.recipe,{setConfig(context,c.copy(recipe=it));modal=""},close)
         "test"->TestInput(c,close)
         "micAccess" -> MicAccessDialog(close)
-        "mark"->if(live!=null)MarkEditor({kind,text->command(context,"mark"){putExtra("frame",markAt);putExtra("kind",kind);putExtra("label",text)};modal=""},close) else LaunchedEffect(Unit){close()}
+        "mark" -> if (live != null) MarkEditor(markAt, live?.take?.config?.rate ?: c.rate, { mark ->
+            command(context, "mark") {
+                putExtra("frame", mark.frame)
+                putExtra("kind", mark.kind)
+                putExtra("label", mark.label)
+            }
+            modal = ""
+        }, close) else LaunchedEffect(Unit) { close() }
         "input","format","settings"->Settings(c,modal,mode,theme,close)
     }
 }
