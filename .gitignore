@@ -34,6 +34,7 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 
+/app/speech-local/
 /plan.md
 /decisions.md
 /FAILURE.md

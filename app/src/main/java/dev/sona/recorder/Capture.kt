@@ -178,6 +178,7 @@ class Capture : Service() {
                 if (recording.opened) {
                     wake.acquire(60 * 60_000L)
                     Store.finish(this, recording.take)
+                    recording.speech?.saveWhenReady()
                 } else if (failure == null) {
                     Session.status.value = "Нет данных с микрофона"
                 }
@@ -205,6 +206,8 @@ class Capture : Service() {
         var take = Store.newTake(config).copy(gains = listOf(Gain(0L, gain)))
             private set
         var opened = false
+            private set
+        var speech: LiveSpeech? = null
             private set
         private val mic = Mic(this@Capture, config)
         private var processor = runCatching { Processor(rate, channels, config.recipe) }.getOrNull()
@@ -355,6 +358,7 @@ class Capture : Service() {
             floats.position(0)
             floats.put(samples, 0, n)
             output.write(bytes, 0, n * 4)
+            speech?.submit(samples, n)
             if (bad >= 0) {
                 if (signal.frames >= invalidUntil) {
                     mark("Сбой входа · неверные отсчёты", signal.frames + bad / channels)
@@ -425,6 +429,7 @@ class Capture : Service() {
                 Store.checkpoint(this@Capture, take)
                 Store.openCapture(this@Capture, take).use { output ->
                     opened = true
+                    speech = runCatching { startSpeech(this@Capture, take) }.getOrNull()
                     var pending: Future<*>? = null
                     var nextUi = 0L
                     var nextSave = 0L
@@ -535,6 +540,7 @@ class Capture : Service() {
             } finally {
                 startSaving()
                 mic.close()
+                speech?.stop()
                 journal.shutdown()
                 clock.finish(lastData, signal.frames)?.let(::flagGap)
                 snapshot()

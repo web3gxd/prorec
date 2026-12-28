@@ -22,6 +22,10 @@ Android 10+ · Russian interface · Works offline
 
 Choose a folder in **Настройки → Место сохранения**. Android deletes app-only recordings when you uninstall prorec.
 
+## Live captions
+
+The [offline speech build](app/src/speech) shows words and speaker labels while you record in Russian, English or Ukrainian. Tap the **dB** button for gain. Open **Расшифровка** on a saved take to search the text or tap a line to jump to the audio.
+
 ## Match your phone
 
 On Android 12+, open **Настройки → Палитра**. Choose **Фиолетовая** for purple or **Системная** for Material You. Light and dark mode work with either palette.

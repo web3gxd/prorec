@@ -51,12 +51,12 @@ private val sources = linkedMapOf(
 )
 
 @Composable
-private fun Caption(text: String) {
+internal fun Caption(text: String) {
     Text(text, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun Label(text: String) {
+internal fun Label(text: String) {
     Text(text, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 }
 
@@ -362,6 +362,7 @@ internal fun Settings(c: Config, section: String, appearance: Appearance, theme:
             }
             Storage(c)
             NotificationAccess()
+            SpeechSettings()
             Label("Тема")
             Segments(listOf("Система", "Светлая", "Тёмная"), appearance.mode) {
                 theme(appearance.copy(mode = it))

@@ -84,7 +84,9 @@ fun Recorder(
             if (live == null) Setup(c, action)
             else CaptureMessage(live)
         }
-        if (wide) {
+        if (live != null && speechEnabled) {
+            FocusRecording(live,gain,::change,userMarks.size,compact,short,wide,busy,controls)
+        } else if (wide) {
             Row(Modifier.widthIn(max = 1080.dp).fillMaxHeight().padding(horizontal = pad),
                 horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 Column(Modifier.weight(.88f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -182,7 +184,7 @@ private fun TimePanel(c: Config, live: Live?, busy: Boolean, label: String,
                 fontFeatureSettings = "tnum", letterSpacing = (-.04).em),
                 maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = if (short) 0.dp else 3.dp)
                     .clearAndSetSemantics { contentDescription = "Длительность " + clock(ms) })
-            Row(Modifier.clip(CircleShape).background(colors.surfaceContainer)
+            if (live == null || !speechEnabled) Row(Modifier.clip(CircleShape).background(colors.surfaceContainer)
                 .clickable(enabled = live == null && !busy, role = Role.Button, onClickLabel = "Формат", onClick = format)
                 .padding(horizontal = if (narrow) 11.dp else 15.dp, vertical = if (short) 6.dp else 9.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -282,6 +284,107 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FocusRecording(live: Live, gain: Float, change: (Float) -> Unit, count: Int,
+                           compact: Boolean, short: Boolean, wide: Boolean, busy: Boolean,
+                           controls: @Composable () -> Unit) {
+    val c = live.take.config
+    val colors = MaterialTheme.colorScheme
+    val monitor = LocalRecorderPalette.current.monitor
+    var details by remember(live.take.id) { mutableStateOf(false) }
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, tween(280, easing=FastOutSlowInEasing)) }
+    val title = @Composable {
+        Column(Modifier.graphicsLayer {
+            alpha=enter.value
+            translationY=(enter.value-1f)*12.dp.toPx()
+        }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Glyph("bookmark-bold",19,colors.primary)
+                    Text("$count",fontWeight=FontWeight.Bold)
+                }
+                FilledTonalButton({ details=true },contentPadding=PaddingValues(horizontal=15.dp)) {
+                    Glyph("tuning-2",19)
+                    Spacer(Modifier.width(7.dp))
+                    Text(if(c.recipe.bypass) "Вход" else gainText(gain), fontWeight=FontWeight.Bold)
+                }
+            }
+            TimePanel(c,live,busy,if(live.paused) "Пауза" else "Идёт запись",compact,short) {}
+        }
+    }
+    val dock = @Composable {
+        Box(Modifier.graphicsLayer {
+            alpha=.55f+.45f*enter.value
+            translationY=(1f-enter.value)*10.dp.toPx()
+        }) { controls() }
+    }
+    val graph = @Composable {
+        Column(Modifier.fillMaxWidth().graphicsLayer {
+            alpha=enter.value
+            scaleY=.80f+.20f*enter.value
+        }.clip(RoundedCornerShape(if(compact) 26.dp else 34.dp))
+            .background(Brush.linearGradient(listOf(monitor.top,monitor.bottom)))
+            .clickable(onClickLabel="Уровни и усиление") { details=true }
+            .padding(horizontal=16.dp,vertical=if(compact) 9.dp else 15.dp)) {
+            Wave(live.wave, Modifier.fillMaxWidth().height(if(short) 64.dp else if(compact) 86.dp else 116.dp),
+                live=true,marks=live.take.marks,end=live.take.frames,rate=c.rate)
+            Spacer(Modifier.height(6.dp))
+            Meter("Вход",live.peak,live.take.frames,stereo=live.stereo?.input)
+        }
+        if(live.message.isNotBlank()) Text(live.message, color=colors.error,
+            fontWeight=FontWeight.Medium, fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis,
+            modifier=Modifier.padding(top=6.dp).semantics { liveRegion=LiveRegionMode.Polite })
+    }
+    val caption = @Composable { modifier: Modifier ->
+        LiveText(live,modifier.graphicsLayer {
+            alpha=enter.value
+            translationY=(1f-enter.value)*22.dp.toPx()
+        },compact)
+    }
+    if(wide) {
+        Row(Modifier.widthIn(max=1100.dp).fillMaxHeight().padding(horizontal=16.dp),
+            horizontalArrangement=Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment=Alignment.CenterHorizontally) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { title() }
+                dock()
+            }
+            Column(Modifier.weight(1.25f).fillMaxHeight()) {
+                graph()
+                caption(Modifier.fillMaxWidth().weight(1f))
+            }
+        }
+    } else {
+        Column(Modifier.widthIn(max=550.dp).fillMaxHeight().padding(horizontal=if(compact) 12.dp else 18.dp),
+            horizontalAlignment=Alignment.CenterHorizontally) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val height=maxHeight.coerceAtLeast(if(compact) 405.dp else 525.dp)
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(height),
+                    horizontalAlignment=Alignment.CenterHorizontally) {
+                    title()
+                    Spacer(Modifier.height(if(compact) 6.dp else 14.dp))
+                    graph()
+                    Spacer(Modifier.height(if(compact) 6.dp else 14.dp))
+                    caption(Modifier.fillMaxWidth().weight(1f))
+                }
+            }
+            dock()
+        }
+    }
+    if(details) Sheet("Звук", { details=false }) {
+        GainPanel(c,live,gain,change)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(monitor.panel).padding(14.dp)) {
+            Meter("Вход",live.peak,live.take.frames,stereo=live.stereo?.input)
+            Meter("Выход",live.out,live.take.frames,stereo=live.stereo?.output)
+            MeterScale(live.stereo!=null)
+        }
+        Text(live.take.input.ifBlank { c.deviceName.ifBlank { "Автовыбор" } },fontWeight=FontWeight.SemiBold)
+        Caption(c.short()+" · "+c.hz()+" · "+c.channel())
+        CaptureMessage(live)
     }
 }
 
@@ -407,6 +510,7 @@ private fun Transport(live: Live?, last: Take?, busy: Boolean, size: Dp, short: 
         }
         if (!short && !large) {
             when {
+                recording && speechEnabled -> Spacer(Modifier.height(9.dp))
                 recording -> Text("Удерживай метку, чтобы выбрать тип", color = colors.onSurfaceVariant,
                     fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                 last != null -> Text("Последняя  ·  " + last.title + "   ›", fontSize = 13.sp, maxLines = 1,

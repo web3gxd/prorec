@@ -599,6 +599,13 @@ private fun TransportRow(
                     }
                 }
             }
+            if (speechEnabled) item {
+                FilledTonalButton({ open("speech") }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !busy) {
+                    Glyph("pen", 18)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Расшифровка")
+                }
+            }
             item {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val tight = maxWidth < 282.dp * LocalDensity.current.fontScale
@@ -631,6 +638,7 @@ private fun TransportRow(
         }
     }
     when(modal){
+        "speech" -> SpeechPanel(t, close, ::jump)
         "name"->{
             var value by rememberSaveable{mutableStateOf(t.title)}
             Sheet("Название",close){

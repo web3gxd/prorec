@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val speech = providers.gradleProperty("speech").orNull == "true"
 android {
     namespace = "dev.sona.recorder"
     compileSdk = 37
@@ -16,9 +17,18 @@ android {
         applicationId = "dev.sona.recorder"
         minSdk = 29
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3.0"
+        if (speech) ndk { abiFilters.add("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    sourceSets["main"].kotlin.srcDir(if (speech) "src/speech/java" else "src/basic/java")
+    if (speech) {
+        sourceSets["main"].assets.srcDir("speech-local/assets")
+        sourceSets["main"].jniLibs.srcDir("speech-local/jniLibs")
+        sourceSets["androidTest"].assets.srcDir("speech-local/fixtures")
+        sourceSets["androidTest"].kotlin.srcDir("src/speech/test")
+        androidResources.noCompress += listOf("tzf", "onnx")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -31,6 +41,7 @@ android {
     }
 }
 dependencies {
+    if (speech) implementation(files("speech-local/sherpa.aar"))
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
