@@ -1,32 +1,20 @@
-# Привязка меток к клипу в DaVinci Resolve
+# Markers in DaVinci Resolve
 
-Скрипт нужен, если Resolve не перенёс метки при импорте XML или если аудио уже лежит в Media Pool. Он работает только с выделенными клипами. Существующие метки и таймлайн не изменяются.
+[Русский](README.ru.md)
 
-## Один раз
+1. Open a recording in prorec. Tap **Для Resolve** and match the project frame rate.
+2. Extract the ZIP. Keep the audio and XML together with their original names.
+3. For **clip markers**, import the FCP 7 XML into the Media Pool. Locate the audio if prompted.
+4. For **timeline markers**, place the audio at the start time chosen in prorec and use **Timeline Markers from EDL**.
 
-Скопируй [prorec_markers.py](prorec_markers.py) в пользовательскую папку `Scripts/Utility`. Перезапусти Resolve. Файлы тестов копировать не нужно.
+## Already imported the audio?
 
-| Система | Папка |
+If your version of Resolve supports Python scripting and selected clips, copy [prorec_markers.py](prorec_markers.py) to the folder below and restart Resolve.
+
+| System | Folder |
 | --- | --- |
 | Windows | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility` |
 | macOS | `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility` |
 | Linux | `~/.local/share/DaVinciResolve/Fusion/Scripts/Utility` |
 
-Нужна версия Resolve с поддержкой Python-скриптов и метода `MediaPool.GetSelectedClips`. Скрипт использует стандартную библиотеку Python 3.8 или новее и локальный API Resolve.
-
-## Для каждого дубля
-
-1. В prorec 1.2 или новее открой дубль и выбери «Для Resolve». Для монтажа удобен WAV. Выбери FPS проекта. Поле «Старт EDL» влияет только на таймлайн.
-2. Распакуй ZIP. Сохрани рядом аудио и XML с исходными именами. Не открывай файлы из окна архиватора.
-3. Импортируй звук в Media Pool и выдели нужные аудиоклипы. Запусти **Workspace → Scripts → prorec_markers**. В некоторых версиях пункт находится в подменю **Utility**.
-4. Результат выводится в **Workspace → Console**. Проверь метки и сохрани проект.
-
-Перед изменениями скрипт сверяет имя, размер и CRC32 распакованного аудио с данными XML. На длинной записи проверка займёт время, потому что файл читается целиком, блоками по 1 МиБ. Если файл перекодирован или подменён, возьми оба файла из одного ZIP. Для ранних экспортов без контрольной суммы доступны только проверки имени и структуры.
-
-Скрипт читает исходные позиции в аудиокадрах из XML. В первую очередь берётся FPS самого клипа, затем проекта, затем XML. Отсчёт идёт от начала аудио. На 25 fps метки 34 и 50 мс объединятся в одну, на 60 fps попадут в кадры 2 и 3. Для такого пересчёта важно сохранить комментарии в исходном XML. На занятые позиции скрипт ничего не пишет. У перенесённой метки сохраняется поле `customData`, чтобы повторный запуск не добавил её заново после перемещения.
-
-Для меток **таймлайна** достаточно EDL из того же архива и пункта **Import → Timeline Markers from EDL**. Скрипт для этого не требуется.
-
-## Проверка без Resolve
-
-Из папки `tools/resolve` выполни `python -B -m unittest -v`. Тесты сверяют округление, другой FPS, границы файла, повторный запуск и отказ при несовпадении пары аудио и XML. Они не обращаются к твоему проекту и не запускают воспроизведение.
+Select the audio in the Media Pool. Run **Workspace → Scripts → prorec_markers**. Existing markers stay in place.

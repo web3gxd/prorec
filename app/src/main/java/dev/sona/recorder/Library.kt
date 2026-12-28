@@ -127,7 +127,7 @@ private fun RecordingCard(hit: LibraryHit, open: () -> Unit) {
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(clock(take.millis), color = colors.primary, fontWeight = FontWeight.Bold)
         }
-        Wave(take.peaks, Modifier.fillMaxWidth().height(62.dp).background(Ink, RoundedCornerShape(16.dp))
+        Wave(take.peaks, Modifier.fillMaxWidth().height(62.dp).background(LocalRecorderPalette.current.monitor.panel, RoundedCornerShape(16.dp))
             .padding(8.dp), marks = take.marks, end = take.frames, rate = take.config.rate,
             position = hit.marker?.let { hit.startFrame.toFloat() / take.frames.coerceAtLeast(1L) })
         val marker = hit.marker
@@ -260,7 +260,7 @@ fun MarkEditor(
                     .selectable(selected, role = Role.RadioButton) { kind = k }
                     .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(26.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(26.dp).background(LocalRecorderPalette.current.monitor.panel, CircleShape), contentAlignment = Alignment.Center) {
                         Glyph(if (k == "auto") "soundwave" else "bookmark-bold", 15, markColor(k))
                     }
                     Text(v, Modifier.weight(1f))
@@ -293,7 +293,7 @@ private fun MarkerCaption(mark: Mark, time: String, search: Boolean = false, edi
     val colors = MaterialTheme.colorScheme
     val automatic = mark.kind == "auto"
     val symbol = @Composable {
-        Box(Modifier.size(if (search) 26.dp else 34.dp).background(Ink, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (search) 26.dp else 34.dp).background(LocalRecorderPalette.current.monitor.panel, CircleShape), contentAlignment = Alignment.Center) {
             Glyph(if (automatic) "soundwave" else "bookmark-bold", if (search) 15 else 18, markColor(mark.kind))
         }
     }
@@ -350,16 +350,17 @@ private fun MixOption(label: String, checked: Boolean, change: (Boolean) -> Unit
 
 @Composable
 private fun PreviewSwitch(mix: Boolean, change: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.clip(CircleShape).background(Color(0xff3d3252)).selectableGroup().padding(3.dp)) {
+    val monitor = LocalRecorderPalette.current.monitor
+    Row(modifier.clip(CircleShape).background(monitor.tabs).selectableGroup().padding(3.dp)) {
         listOf("Оригинал", "Микс").forEachIndexed { index, name ->
             val selected = mix == (index == 1)
             Box(
-                Modifier.weight(1f).clip(CircleShape).background(if (selected) Lilac else Color.Transparent)
+                Modifier.weight(1f).clip(CircleShape).background(if (selected) monitor.wave else Color.Transparent)
                     .selectable(selected, role = Role.Tab) { if (!selected) change(index == 1) }
                     .heightIn(min = 46.dp).padding(horizontal = 3.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(name, color = if (selected) Ink else Color.White, fontWeight = FontWeight.Medium,
+                Text(name, color = if (selected) monitor.panel else Color.White, fontWeight = FontWeight.Medium,
                     fontSize = 13.sp, textAlign = TextAlign.Center)
             }
         }
@@ -371,6 +372,7 @@ private fun TransportRow(
     mix: Boolean, bypass: Boolean, playing: Boolean, preparing: Boolean,
     play: () -> Unit, add: () -> Unit, change: (Boolean) -> Unit
 ) {
+    val monitor = LocalRecorderPalette.current.monitor
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         val tight = maxWidth < 150.dp * LocalDensity.current.fontScale + 120.dp
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -379,19 +381,19 @@ private fun TransportRow(
                 val caption = if (preparing) "Отмена" else if (playing) "Пауза" else "Слушать"
                 if (tight || bypass) {
                     Button(onClick = play, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
+                        colors = ButtonDefaults.buttonColors(containerColor = monitor.played, contentColor = monitor.panel),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-                        Glyph(if (playing || preparing) "pause-bold" else "play-bold", 20, Ink)
+                        Glyph(if (playing || preparing) "pause-bold" else "play-bold", 20, monitor.panel)
                         Spacer(Modifier.width(6.dp))
                         Text(caption)
                     }
                 } else {
                     CircleAction(if (playing || preparing) "pause-bold" else "play-bold",
                         if (preparing) "Отменить подготовку" else if (playing) "Пауза" else "Воспроизвести",
-                        play, Mint, Ink, 56, 24)
+                        play, monitor.played, monitor.panel, 56, 24)
                     PreviewSwitch(mix, change, Modifier.weight(1f))
                 }
-                CircleAction("bookmark-plus", "Добавить метку", add, Color(0xff46385f), Lilac)
+                CircleAction("bookmark-plus", "Добавить метку", add, monitor.add, monitor.addIcon)
             }
             if (tight && !bypass) PreviewSwitch(mix, change, Modifier.fillMaxWidth())
         }
@@ -402,6 +404,7 @@ private fun TransportRow(
     val ctx=LocalContext.current
     val app=ctx.applicationContext
     val colors=MaterialTheme.colorScheme
+    val monitor = LocalRecorderPalette.current.monitor
     val t = initial
     var markerGroup by rememberSaveable(t.id) { mutableStateOf(MarkerGroup.ALL) }
     val rows = remember(t.marks, markerGroup) { MarkerRows(t.marks, markerGroup) }
@@ -499,14 +502,14 @@ private fun TransportRow(
                 Text(t.config.short()+"  ·  "+t.config.hz()+"  ·  "+t.config.channel(),color=colors.onSurfaceVariant,fontSize=14.sp)
             }
             item{
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Ink).padding(16.dp)){
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(monitor.panel).padding(16.dp)){
                     val cursor = dragging ?: frame
                     val rate = t.config.rate
                     val elapsed = frameClock(cursor, rate)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val stack = maxWidth < 212.dp * LocalDensity.current.fontScale
-                        val duration = @Composable { Text(clock(t.millis), color = Lilac, fontSize = 14.sp) }
-                        val position = @Composable { Text(elapsed, color = Mint, fontSize = 17.sp,
+                        val duration = @Composable { Text(clock(t.millis), color = monitor.wave, fontSize = 14.sp) }
+                        val position = @Composable { Text(elapsed, color = monitor.played, fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold) }
                         if (stack) Column { position(); duration() }
                         else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -524,12 +527,12 @@ private fun TransportRow(
                             stateDescription = elapsed
                         },
                         onValueChangeFinished = { dragging?.let { seek(it) }; dragging = null },
-                        colors = SliderDefaults.colors(thumbColor = Mint, activeTrackColor = Mint,
-                            inactiveTrackColor = Color(0xff54486b))
+                        colors = SliderDefaults.colors(thumbColor = monitor.played, activeTrackColor = monitor.played,
+                            inactiveTrackColor = monitor.track)
                     )
                     TransportRow(mix, t.config.recipe.bypass, playing, preparing,
                         play = ::play, add = { index = -1; open("mark") }, change = { release(); mix = it })
-                    if(preparing)Text("Подготовка аудио…",Modifier.padding(top=7.dp),fontSize=13.sp,color=Lilac)
+                    if(preparing)Text("Подготовка аудио…",Modifier.padding(top=7.dp),fontSize=13.sp,color=monitor.wave)
                 }
             }
             item{

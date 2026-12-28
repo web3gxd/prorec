@@ -14,6 +14,8 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -24,6 +26,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -256,7 +261,62 @@ private fun Storage(c: Config) {
 }
 
 @Composable
-fun Settings(c: Config, section: String, mode: Int, theme: (Int) -> Unit, close: () -> Unit) {
+private fun PalettePicker(appearance: Appearance, change: (Appearance) -> Unit) {
+    val palette = LocalRecorderPalette.current
+    val system = palette.system ?: return
+    Label("Палитра")
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val stack = maxWidth < 222.dp * LocalDensity.current.fontScale + 32.dp
+        @Composable
+        fun PaletteOption(modifier: Modifier, name: String, preview: ColorScheme, sync: Boolean) {
+            val selected = sync == appearance.systemColors
+            val colors = MaterialTheme.colorScheme
+            val fill = if (selected) colors.primaryContainer else colors.surfaceContainer
+            val shape = RoundedCornerShape(22.dp)
+            Column(
+                modifier.clip(shape).background(fill)
+                    .selectable(selected, role = Role.RadioButton) {
+                        if (!selected) change(appearance.copy(systemColors = sync))
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Canvas(Modifier.size(56.dp, 24.dp)) {
+                        val radius = size.height / 2
+                        fun swatch(x: Float, color: Color) {
+                            val center = Offset(x, radius)
+                            drawCircle(fill, radius + 1.5.dp.toPx(), center)
+                            drawCircle(color, radius, center)
+                        }
+                        swatch(radius, preview.primary)
+                        swatch(size.width / 2, preview.secondary)
+                        swatch(size.width - radius, preview.tertiary)
+                    }
+                    RadioButton(selected, onClick = null)
+                }
+                Text(name, color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                    fontWeight = FontWeight.Medium, fontSize = 15.sp)
+            }
+        }
+        if (stack) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PaletteOption(Modifier.fillMaxWidth(), "Фиолетовая", palette.purple, false)
+                PaletteOption(Modifier.fillMaxWidth(), "Системная", system, true)
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PaletteOption(Modifier.weight(1f), "Фиолетовая", palette.purple, false)
+                PaletteOption(Modifier.weight(1f), "Системная", system, true)
+            }
+        }
+    }
+    Caption("Системная палитра повторяет цвета Material You из настроек Android.")
+}
+
+@Composable
+internal fun Settings(c: Config, section: String, appearance: Appearance, theme: (Appearance) -> Unit, close: () -> Unit) {
     val ctx = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var expanded by remember(section) { mutableStateOf(section) }
@@ -303,7 +363,10 @@ fun Settings(c: Config, section: String, mode: Int, theme: (Int) -> Unit, close:
             Storage(c)
             NotificationAccess()
             Label("Тема")
-            Segments(listOf("Система", "Светлая", "Тёмная"), mode, theme)
+            Segments(listOf("Система", "Светлая", "Тёмная"), appearance.mode) {
+                theme(appearance.copy(mode = it))
+            }
+            PalettePicker(appearance, theme)
             val links = LocalUriHandler.current
             var linkError by remember { mutableStateOf(false) }
             fun follow(url: String) { linkError = runCatching { links.openUri(url) }.isFailure }

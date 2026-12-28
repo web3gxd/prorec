@@ -33,3 +33,7 @@ app/debug/
 Thumbs.db
 __pycache__/
 *.py[cod]
+
+/plan.md
+/decisions.md
+/FAILURE.md

@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -59,28 +60,24 @@ class MainActivity:ComponentActivity(){
         }
         setContent{
             val prefs=remember{getSharedPreferences("sona",0)}
-            var mode by remember{mutableIntStateOf(prefs.getInt("mode",0))}
-            val dark=mode==2 || mode==0 && isSystemInDarkTheme()
-            val colors=if(dark) darkColorScheme(
-                background=Color(0xff141219),surface=Color(0xff1d1a23),surfaceContainer=Color(0xff282431),
-                surfaceContainerHigh=Color(0xff332d40),surfaceContainerHighest=Color(0xff40394c),surfaceVariant=Color(0xff383142),
-                primary=Color(0xffcfbaff),onPrimary=Color(0xff361769),primaryContainer=Color(0xff503883),
-                onPrimaryContainer=Color(0xffefe4ff),secondaryContainer=Color(0xff3d374b),
-                onSecondaryContainer=Color(0xffeee6fa),onBackground=Color(0xfff6f0ff),onSurface=Color(0xfff6f0ff),
-                onSurfaceVariant=Color(0xffc7bed4),tertiary=Color(0xff8fe3ce),error=Color(0xffffa28e))
-            else lightColorScheme(background=Color(0xfff6f3fb),surface=Color(0xfffefbff),
-                surfaceContainer=Color(0xffede8f6),surfaceContainerHigh=Color(0xffe6dff0),
-                surfaceContainerHighest=Color(0xffe0d9eb),surfaceVariant=Color(0xffebe6f4),primary=Color(0xff6441ae),
-                primaryContainer=Color(0xffe9ddff),onPrimaryContainer=Color(0xff422573),
-                onBackground=Color(0xff211d2b),onSurface=Color(0xff211d2b),onSurfaceVariant=Color(0xff62596f),
-                tertiary=Color(0xff006b5d),error=Color(0xffa5311c))
+            var appearance by remember { mutableStateOf(Appearance.read(prefs)) }
+            val dark = appearance.isDark(isSystemInDarkTheme())
+            val palette = remember(dark, appearance.systemColors, LocalConfiguration.current) {
+                RecorderPalette(this, dark, appearance.systemColors)
+            }
             SideEffect { androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply {
                 isAppearanceLightStatusBars=!dark
                 isAppearanceLightNavigationBars=!dark
             }}
-            MaterialExpressiveTheme(colorScheme=colors) {
-                Surface(Modifier.fillMaxSize(),color=colors.background,contentColor=colors.onBackground) {
-                    Prorec(mode){mode=it;prefs.edit { putInt("mode",it) }}
+            CompositionLocalProvider(LocalRecorderPalette provides palette) {
+                val colors = palette.active
+                MaterialExpressiveTheme(colorScheme = colors) {
+                    Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
+                        Prorec(appearance) {
+                            appearance = it
+                            it.save(prefs)
+                        }
+                    }
                 }
             }
         }
@@ -98,7 +95,7 @@ fun command(ctx:Context,action:String,block:Intent.()->Unit={}){
 }
 
 @Composable
-private fun Prorec(mode:Int,theme:(Int)->Unit) {
+private fun Prorec(appearance: Appearance, theme: (Appearance) -> Unit) {
     val context=LocalContext.current
     val c by Session.config.collectAsState()
     val live by Session.live.collectAsStateWithLifecycle()
@@ -199,7 +196,7 @@ private fun Prorec(mode:Int,theme:(Int)->Unit) {
             }
             modal = ""
         }, close) else LaunchedEffect(Unit) { close() }
-        "input","format","settings"->Settings(c,modal,mode,theme,close)
+        "input","format","settings"->Settings(c, modal, appearance, theme, close)
     }
 }
 

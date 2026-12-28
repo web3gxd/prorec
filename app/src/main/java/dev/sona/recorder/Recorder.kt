@@ -207,6 +207,7 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
         }
         showMark = false
     }
+    val monitor = LocalRecorderPalette.current.monitor
     val shape = RoundedCornerShape(if (short) 24.dp else 31.dp)
     val context = LocalContext.current
     val space by produceState<Long?>(null, c.format, c.rate, c.channels, busy, live == null) {
@@ -218,7 +219,7 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().clip(shape)
-        .background(Brush.linearGradient(listOf(Color(0xff332844), Color(0xff211b30))))) {
+        .background(Brush.linearGradient(listOf(monitor.top, monitor.bottom)))) {
         val tight = maxWidth < 326.dp || LocalDensity.current.fontScale > 1.25f
         val eventWidth = maxWidth * .45f
         val largeText = LocalDensity.current.fontScale > 1.55f
@@ -231,15 +232,15 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
             vertical = when { short -> 9.dp; compact -> 12.dp; else -> 16.dp })) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (!largeText) Glyph("microphone-3-bold", 18, Lilac)
+                if (!largeText) Glyph("microphone-3-bold", 18, monitor.wave)
                 val input = live?.take?.input?.ifBlank { "Подключение…" } ?: c.deviceName.ifBlank { "Автовыбор" }
                 Text(input, Modifier.weight(1f), fontSize = 14.sp, maxLines = if (largeText) 2 else 1,
-                    overflow = TextOverflow.Ellipsis, color = Color(0xfff3ecff), fontWeight = FontWeight.Medium)
+                    overflow = TextOverflow.Ellipsis, color = monitor.title, fontWeight = FontWeight.Medium)
                 if (live == null) {
                     Text(if (tight) "Проверить" else "Проверить вход", Modifier.clip(CircleShape)
-                        .background(Color(0xff514364)).clickable(enabled = !busy, role = Role.Button, onClick = test)
+                        .background(monitor.button).clickable(enabled = !busy, role = Role.Button, onClick = test)
                         .padding(horizontal = 12.dp, vertical = if (short) 7.dp else 10.dp),
-                        color = Color(0xfff2e8ff), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        color = monitor.buttonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 } else {
                     val text = when {
                         showMark && lastMark != null -> "✓ " + lastMark.label
@@ -247,7 +248,7 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
                         tight -> "dBFS"
                         else -> "PEAK  ·  dBFS"
                     }
-                    Text(text, color = if (live.paused || showMark) Mint else Lilac, fontSize = 13.sp,
+                    Text(text, color = if (live.paused || showMark) monitor.played else monitor.wave, fontSize = 13.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = eventWidth))
                 }
             }
@@ -271,11 +272,11 @@ private fun SignalPanel(c: Config, live: Live?, busy: Boolean, lastMark: Mark?, 
                     else -> "≈ ${seconds / 3600} ч ${seconds / 60 % 60} мин"
                 }
                 val protected = c.protect && !c.recipe.bypass
-                val tint = if (protected) Mint else Lilac
+                val tint = if (protected) monitor.played else monitor.wave
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(if (tight || seconds == null || seconds < 60) time else "Доступно $time", Modifier.weight(1f),
-                        fontSize = 12.sp, color = if (seconds != null && seconds < 60) Coral else Color(0xffd0c4e3))
+                        fontSize = 12.sp, color = if (seconds != null && seconds < 60) Coral else monitor.hint)
                     Glyph("shield-check", 16, tint)
                     Text(if (protected) "Автозащита" else "Вручную", color = tint, fontSize = 12.sp)
                 }
@@ -457,7 +458,7 @@ private fun MeterScale(stereo: Boolean) {
         content = {
             for (db in meterTicks) {
                 Text(db.toString().replace('-', '−'), fontSize = 10.sp, lineHeight = 13.sp,
-                    color = Color(0xffc7bed4), style = TextStyle(fontFeatureSettings = "tnum"))
+                    color = LocalRecorderPalette.current.monitor.scale, style = TextStyle(fontFeatureSettings = "tnum"))
             }
         }
     ) { items, constraints ->
@@ -474,11 +475,12 @@ private fun MeterScale(stereo: Boolean) {
 @Composable
 fun Meter(label: String, amplitude: Float, frame: Long, modifier: Modifier = Modifier, stereo: ChannelPeaks? = null) {
     val roomy = LocalDensity.current.fontScale > 1.25f
-    Row(modifier.fillMaxWidth().background(Color(0xff292138), RoundedCornerShape(8.dp))
+    val monitor = LocalRecorderPalette.current.monitor
+    Row(modifier.fillMaxWidth().background(monitor.meter, RoundedCornerShape(8.dp))
         .padding(horizontal = 4.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(label, Modifier.width(if (roomy) 62.dp else meterLabel).clearAndSetSemantics {},
-            color = Color(0xffe6dcf8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            color = monitor.meterLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Column(Modifier.weight(1f)) {
             if (stereo == null) MeterLine(label, amplitude, frame, roomy)
             else {
@@ -506,9 +508,10 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
     val highest = segmentIndex(held)
     val shown = if (held < -90f) "−∞" else "%.1f".format(Locale.US, held)
     val stereo = channel.isNotEmpty()
+    val monitor = LocalRecorderPalette.current.monitor
     Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "$label, пик $shown dBFS" },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (stereo) Text(channel, Modifier.width(if (roomy) 17.dp else meterChannel), color = Lilac,
+        if (stereo) Text(channel, Modifier.width(if (roomy) 17.dp else meterChannel), color = monitor.wave,
             fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
         Canvas(Modifier.weight(1f).height(if (stereo) 7.dp else 10.dp)) {
             val step = size.width / 40
@@ -519,19 +522,20 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
                     i >= 32 -> Color(0xffffdb83)
                     else -> Mint
                 }
-                drawRoundRect(if (i <= current || i == highest) tint else Color(0xff51465f),
+                drawRoundRect(if (i <= current || i == highest) tint else monitor.meterOff,
                     Offset(step * i, 0f), Size((step - gap).coerceAtLeast(.5f), size.height),
                     CornerRadius(minOf(step, 3.dp.toPx())))
             }
         }
         Text(shown, Modifier.width(if (roomy) 68.dp else meterValue), maxLines = 1,
-            textAlign = TextAlign.End, color = if (held >= -.1f) Coral else Color(0xffefe7fa),
+            textAlign = TextAlign.End, color = if (held >= -.1f) Coral else monitor.meterValue,
             fontSize = 12.sp, lineHeight = if (stereo) 15.sp else 20.sp,
             style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 
 @Composable fun Wave(points:List<Float>,modifier:Modifier,live:Boolean=false,marks:List<Mark> = emptyList(),end:Long=0,rate:Int=48000,position:Float?=null){
+    val monitor = LocalRecorderPalette.current.monitor
     Canvas(modifier){
         val mid=size.height/2
         val n=(size.width/3.5.dp.toPx()).toInt().coerceIn(20,140)
@@ -543,7 +547,7 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
             val v = overview?.peak(i) ?: points.getOrNull(start + i) ?: 0f
             val h=max(1.dp.toPx(),mid*.94f*(v/full).coerceIn(0f,1f).pow(if(live).32f else .62f))
             val x=(i+.5f)*dx
-            val color=when{v>=INPUT_PEAK->Coral;v>.7f->Color(0xffffd39c);v==0f->Color(0xff6c627c);position!=null&&i<n*position->Mint;else->Lilac}
+            val color=when{v>=INPUT_PEAK->Coral;v>.7f->Color(0xffffd39c);v==0f->monitor.silent;position!=null&&i<n*position->monitor.played;else->monitor.wave}
             drawLine(color,Offset(x,mid-h),Offset(x,mid+h),dx*.61f,StrokeCap.Round)
         }
         if(end>0 && size.width >= 4f)marks.forEach{m->
@@ -558,6 +562,8 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
     }
 }
 @Composable private fun Ribbon(modifier:Modifier){
+    val monitor = LocalRecorderPalette.current.monitor
+    val gradient = remember(monitor) { Brush.horizontalGradient(listOf(monitor.played, monitor.wave, Color(0xffffa780))) }
     Canvas(modifier){
         val mid=size.height*.51f
         repeat(13){j->
@@ -570,7 +576,7 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
                 val y=mid+mid*env*(sin(ph)*.68+sin(x*PI*7.6-a*2.7)*.29).toFloat()
                 if(i==0)path.moveTo(0f,y) else path.lineTo(x*size.width,y)
             }
-            drawPath(path,Brush.horizontalGradient(listOf(Mint,Lilac,Color(0xffffa780))),alpha=.32f+.56f*a,style=androidx.compose.ui.graphics.drawscope.Stroke(width=(.75f+a*.42f).dp.toPx()))
+            drawPath(path,gradient,alpha=.32f+.56f*a,style=androidx.compose.ui.graphics.drawscope.Stroke(width=(.75f+a*.42f).dp.toPx()))
         }
     }
 }
