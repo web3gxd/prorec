@@ -330,7 +330,7 @@ private fun MarkerCaption(mark: Mark, time: String, search: Boolean = false, edi
     }
 }
 
-private fun frameClock(frame: Long, rate: Int): String {
+internal fun frameClock(frame: Long, rate: Int): String {
     val ms = frame * 1000 / rate
     return clock(ms) + ".%03d".format(Locale.US, ms % 1000)
 }
@@ -447,6 +447,9 @@ private fun TransportRow(
         frame = to.coerceIn(0L, t.frames)
         player?.seek(frame)
     }
+    val transcript by produceState<Transcript?>(null,t.id,modal,revision) {
+        if (modal.isEmpty()) value = withContext(Dispatchers.IO) { Transcript.read(speechFile(app,t)) }
+    }
     val detailList = rememberLazyListState()
     fun jump(to: Long) {
         seek(to.coerceAtMost((t.frames - 1).coerceAtLeast(0L)))
@@ -508,7 +511,10 @@ private fun TransportRow(
                     val elapsed = frameClock(cursor, rate)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val stack = maxWidth < 212.dp * LocalDensity.current.fontScale
-                        val duration = @Composable { Text(clock(t.millis), color = monitor.wave, fontSize = 14.sp) }
+                        val duration = @Composable {
+                            if (preparing) CircularProgressIndicator(Modifier.size(16.dp),color=monitor.wave,strokeWidth=2.dp)
+                            else Text(clock(t.millis), color = monitor.wave, fontSize = 14.sp)
+                        }
                         val position = @Composable { Text(elapsed, color = monitor.played, fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold) }
                         if (stack) Column { position(); duration() }
@@ -532,7 +538,17 @@ private fun TransportRow(
                     )
                     TransportRow(mix, t.config.recipe.bypass, playing, preparing,
                         play = ::play, add = { index = -1; open("mark") }, change = { release(); mix = it })
-                    if(preparing)Text("Подготовка аудио…",Modifier.padding(top=7.dp),fontSize=13.sp,color=monitor.wave)
+                }
+            }
+            transcript?.let { text ->
+                item { PlaybackText(t,text,dragging ?: frame,playing,{open("speech")},::seek) }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({open("edit")},Modifier.weight(1f),enabled=!busy && !savingEdits) {
+                        Text("Редактировать")
+                    }
+                    FilledTonalButton({open("video")},Modifier.weight(1f),enabled=!busy) { Text("Видео") }
                 }
             }
             item{
@@ -599,7 +615,7 @@ private fun TransportRow(
                     }
                 }
             }
-            if (speechEnabled) item {
+            if (speechEnabled && transcript==null) item {
                 FilledTonalButton({ open("speech") }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !busy) {
                     Glyph("pen", 18)
                     Spacer(Modifier.width(8.dp))
@@ -638,6 +654,8 @@ private fun TransportRow(
         }
     }
     when(modal){
+        "edit" -> TrimSheet(t,close)
+        "video" -> ExportSheet(t,false,close,video=true)
         "speech" -> SpeechPanel(t, close, ::jump)
         "name"->{
             var value by rememberSaveable{mutableStateOf(t.title)}

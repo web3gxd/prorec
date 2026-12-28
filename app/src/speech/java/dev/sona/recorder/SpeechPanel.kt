@@ -23,31 +23,6 @@ import java.io.File
 internal const val speechEnabled = true
 
 internal val languages = listOf("ru", "en", "uk")
-internal data class Transcript(val code: String, val split: Boolean, val lines: List<Line>, val preview: Boolean = false) {
-    fun save(file: AtomicFile) {
-        val data = JSONArray().put(code).put(split).put(preview)
-        for (line in lines) data.put(JSONArray().put(line.start).put(line.speaker).put(line.text))
-        val out = file.startWrite()
-        try {
-            out.write(data.toString().encodeToByteArray())
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
-    }
-
-    companion object {
-        fun read(file: AtomicFile): Transcript? = runCatching {
-            val data = JSONArray(file.readFully().decodeToString())
-            Transcript(data.getString(0), data.getBoolean(1), (3 until data.length()).map {
-                val row = data.getJSONArray(it)
-                Line(row.getLong(0), row.getInt(1), row.getString(2))
-            }, data.getBoolean(2))
-        }.getOrNull()
-    }
-}
-
 @Composable
 internal fun SpeechPanel(t: Take, close: () -> Unit, jump: (Long) -> Unit) {
     val app = LocalContext.current.applicationContext
@@ -117,7 +92,7 @@ internal fun SpeechPanel(t: Take, close: () -> Unit, jump: (Long) -> Unit) {
             }
             if (original != null) TextButton({ options = false }) { Text("Вернуться к тексту") }
         } else {
-            if (original.preview) Caption("Текст с записи · «Уточнить» заново проверит речь и спикеров.")
+            if (original.preview || original.lines.firstOrNull()?.words.isNullOrEmpty()) Caption("Текст с записи · «Уточнить» заново проверит речь и спикеров.")
             val rows = remember(query, original) {
                 original.lines.filter { it.text.contains(query.trim(), ignoreCase = true) }
             }
@@ -125,7 +100,7 @@ internal fun SpeechPanel(t: Take, close: () -> Unit, jump: (Long) -> Unit) {
             LaunchedEffect(query) { list.scrollToItem(0) }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Найти в записи") }, shape = RoundedCornerShape(20.dp))
-            Caption(if (rows.isEmpty()) "Совпадений нет" else "Нажми на реплику для перехода к записи.")
+            Caption(if (rows.isEmpty()) "Совпадений нет" else "Нажми на слово, чтобы перейти к нему.")
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 350.dp), state = list,
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(rows) { line ->
@@ -137,13 +112,13 @@ internal fun SpeechPanel(t: Take, close: () -> Unit, jump: (Long) -> Unit) {
                             val label = if (line.speaker > 0) "    Спикер ${line.speaker}" else ""
                             Text(clock(line.start / 16) + label, fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge)
-                            Text(line.text)
+                            TimedPhrase(line,-1L) { close(); jump(wordFrame(t,it)) }
                         }
                     }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton({ options = true; error = "" }) { Text(if (original.preview) "Уточнить" else "Заново") }
+                TextButton({ options = true; error = "" }) { Text(if (original.preview || original.lines.firstOrNull()?.words.isNullOrEmpty()) "Уточнить" else "Заново") }
                 FilledTonalButton({
                     val text = original.lines.joinToString("\n") {
                         val label = if (it.speaker > 0) "Спикер ${it.speaker} · " else ""

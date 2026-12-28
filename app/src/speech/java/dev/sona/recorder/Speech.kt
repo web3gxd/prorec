@@ -18,8 +18,6 @@ internal object Tiny {
     external fun close(id: Long)
 }
 
-internal data class Line(val start: Long, val speaker: Int, val text: String)
-internal data class Word(val start: Long, val end: Long, val body: String, val join: Boolean)
 internal data class Turn(val start: Long, val end: Long, val speaker: Int)
 private val gate = Mutex()
 private const val HZ = 16000
@@ -108,9 +106,9 @@ internal fun lines(words: List<Word>, turns: List<Turn>): List<Line> {
         val id = best?.let { turns[it].speaker } ?: 0
         val last = result.lastOrNull()
         if (last == null || (!w.join && (last.speaker != id || w.start - prev > HZ || last.text.length >= 180))) {
-            result += Line(w.start, id, w.body)
+            result += Line(w.start, id, w.body, listOf(w))
         } else {
-            result[result.lastIndex] = last.copy(text = last.text + (if (w.join) "" else " ") + w.body)
+            result[result.lastIndex] = last.copy(words = last.words + w, text = last.text + (if (w.join) "" else " ") + w.body)
         }
         prev = w.end
     }

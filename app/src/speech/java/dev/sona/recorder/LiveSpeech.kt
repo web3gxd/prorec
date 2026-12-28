@@ -6,6 +6,7 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import java.io.File
@@ -110,7 +111,7 @@ internal class LiveSpeech(private val ctx: Context, private val take: Take, priv
             val file = File(folder, "speech.json")
             synchronized(Store) {
                 if (File(folder,"take.json").isFile && !file.exists()) {
-                    runCatching { transcript.save(AtomicFile(file)) }
+                    runCatching { transcript.save(AtomicFile(file)) }.onSuccess { Session.revision.update { it+1 } }
                 }
             }
         }

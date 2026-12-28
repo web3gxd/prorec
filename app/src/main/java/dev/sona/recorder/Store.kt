@@ -141,6 +141,45 @@ object Store {
         }
     }
 
+    internal fun trim(ctx: Context,t: Take,parts: List<Span>): Take {
+        require(parts.isNotEmpty() && parts.last().b <= t.frames && parts.zipWithNext().all { it.first.b <= it.second.a })
+        val c = t.config.copy(folder="")
+        val copy = t.trimmed(parts,newTake(c))
+        val staging = java.nio.file.Files.createTempDirectory(ctx.cacheDir.toPath(),"trim-").toFile()
+        try {
+            val audio = CaptureFiles(staging).audio(copy)
+            val signal = CaptureSignal(c.rate,c.channels)
+            withSource(ctx,t) { source ->
+                TakeStream(source,t,false).use { input ->
+                    var part = 0
+                    val temp = FloatArray(8192)
+                    AudioFiles.encodePcm(source,audio,c.format,c.rate,c.channels,copy.frames) { buffer,count ->
+                        var n = 0
+                        while (n < count) {
+                            val span = parts[part]
+                            if (input.position < span.a) check(input.seek(span.a))
+                            val size = minOf((span.b-input.position)*c.channels,(count-n).toLong()).toInt()
+                            check(size > 0 && input.read(temp,size)==size)
+                            temp.copyInto(buffer,n,0,size)
+                            n += size
+                            if (input.position == span.b) part++
+                        }
+                        signal.input(buffer,n)
+                        n
+                    }
+                }
+            }
+            val result = copy.copy(peaks=signal.overview(),audioBytes=audio.length())
+            val script = Transcript.read(speechFile(ctx,t))?.trimmed(parts,c.rate)
+            if (script != null && script.lines.isNotEmpty()) script.save(AtomicFile(File(staging,"speech.json")))
+            write(File(staging,"take.json"),result)
+            val dest = File(root(ctx),copy.id)
+            check(!dest.exists() && staging.renameTo(dest))
+            Session.revision.update { it+1 }
+            return result
+        } finally { if (staging.exists()) staging.deleteRecursively() }
+    }
+
     fun finish(ctx: Context, t: Take) {
         val files = capture(ctx, t.id)
         val c = t.config
@@ -234,7 +273,7 @@ object Store {
 
     /** Compose one media entry without staging a second copy next to the finished ZIP. */
     private fun archive(
-        out: OutputStream, file: File, t: Take, fps: Double, tc: String, includeAuto: Boolean,
+        out: OutputStream, file: File, t: Take, fps: Double, tc: String, includeAuto: Boolean, srt: String?,
         writeAudio: (OutputStream) -> Unit
     ) {
         ZipOutputStream(out).use { zip ->
@@ -244,6 +283,11 @@ object Store {
             writeAudio(zip)
             zip.closeEntry()
             check(media.size > 0 && media.crc >= 0)
+            if (srt != null) {
+                zip.putNextEntry(ZipEntry(file.nameWithoutExtension+".srt"))
+                zip.write(srt.encodeToByteArray())
+                zip.closeEntry()
+            }
             val marks = t.marks.filter { includeAuto || it.kind != "auto" }
             val parts = Markers.export(file, marks, t.config.rate, t.config.channels, t.frames, fps, tc, media)
             for (part in parts) {
@@ -280,27 +324,30 @@ object Store {
 
     fun export(
         ctx: Context, t: Take, processed: Boolean, resolve: Boolean = false, fps: Double = 25.0,
-        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format,
+        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format, subtitles: Boolean = false,
         progress: ExportProgress = { _, _, _ -> }
-    ): File = checkNotNull(deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, true, progress))
+    ): File = checkNotNull(deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, true, subtitles, progress))
 
     fun downloadExport(
         ctx: Context, t: Take, processed: Boolean, resolve: Boolean = false, fps: Double = 25.0,
-        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format,
+        tc: String = "01:00:00:00", includeAuto: Boolean = false, fmt: String = t.config.format, subtitles: Boolean = false,
         progress: ExportProgress = { _, _, _ -> }
     ) {
-        deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, false, progress)
+        deliver(ctx, t, processed, resolve, fps, tc, includeAuto, fmt, false, subtitles, progress)
     }
 
     private fun deliver(
         ctx: Context, t: Take, processed: Boolean, resolve: Boolean, fps: Double, tc: String,
-        includeAuto: Boolean, fmt: String, share: Boolean, progress: ExportProgress
+        includeAuto: Boolean, fmt: String, share: Boolean, includeText: Boolean, progress: ExportProgress
     ): File? {
         val dir = File(ctx.cacheDir, (if (share) "share/" else "source/export-") + UUID.randomUUID())
         val ext = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
         val base = exportBasename(t.title, t.basename) + if (processed) "_mix" else ""
         val file = File(dir, "$base.$ext")
         val target = if (resolve) File(dir, "${base}_Resolve.zip") else file
+        val srt = if (resolve && includeText) subtitles(requireNotNull(Transcript.read(speechFile(ctx,t))).cues(t.millis)).also {
+            check(it.isNotBlank())
+        } else null
         val stageFlac = processed && fmt == "FLAC"
         var keep = false
         try {
@@ -326,7 +373,7 @@ object Store {
                     }
                 }
                 fun write(out: OutputStream) {
-                    if (resolve) archive(out, file, t, fps, tc, includeAuto, ::audio) else audio(out)
+                    if (resolve) archive(out, file, t, fps, tc, includeAuto, srt, ::audio) else audio(out)
                 }
                 if (!share) {
                     publishDownload(ctx, target.name, progress, if (resolve) null else mediaBytes, ::write)
@@ -336,7 +383,7 @@ object Store {
                 when {
                     resolve -> {
                         java.util.zip.ZipFile(target).use { zip ->
-                            check(zip.size() == 3 && zip.getEntry(file.name).size > 0)
+                            check(zip.size() == (if (srt==null) 3 else 4) && zip.getEntry(file.name).size > 0)
                             check(zip.getEntry("$base.xml").size > 0 && zip.getEntry("$base.edl").size > 0)
                         }
                         if (stageFlac) file.delete()

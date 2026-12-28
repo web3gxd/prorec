@@ -52,6 +52,7 @@ internal fun publishDownload(
     val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
         put(MediaStore.MediaColumns.MIME_TYPE, when (name.substringAfterLast('.')) {
+            "mp4" -> "video/mp4"
             "zip" -> "application/zip"
             "flac" -> "audio/flac"
             else -> "audio/x-wav"

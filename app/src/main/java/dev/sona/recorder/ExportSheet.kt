@@ -92,7 +92,7 @@ private fun CancelExport(run: RunningExport) {
 }
 
 @Composable
-fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
+fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit, video: Boolean = false) {
     val context = LocalContext.current
     val app = context.applicationContext
     val colors = MaterialTheme.colorScheme
@@ -107,6 +107,12 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
     var speed by rememberSaveable(t.id) { mutableStateOf("25") }
     var digits by rememberSaveable(t.id) { mutableStateOf("01000000") }
     var automatic by rememberSaveable(t.id) { mutableStateOf(false) }
+    val hasText by produceState(false,t.id) {
+        if (video || resolve) value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            Transcript.read(speechFile(app,t))?.lines?.isNotEmpty()==true
+        }
+    }
+    var captions by rememberSaveable(t.id,video) { mutableStateOf(video) }
     val autoCount = t.marks.count { it.kind == "auto" }
     val fps = speed.substringBefore(' ').toDouble()
     val drop = speed.endsWith("DF")
@@ -140,7 +146,8 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         val processed = mix
         val outputFormat = format
         val auto = automatic
-        val stage = if (resolve) "Готовлю архив для Resolve…" else "Готовлю аудиофайл…"
+        val withText = captions && hasText
+        val stage = if (video) "Создаю видео…" else if (resolve) "Готовлю архив для Resolve…" else "Готовлю аудиофайл…"
         Session.status.value = if (share) stage else ""
         val run = RunningExport(token, share, stage, t.id, t.title)
         runningExport.value = run
@@ -154,10 +161,12 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 }
             }
             try {
-                val shareFile = if (share) {
-                    Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
+                val shareFile = if (video) {
+                    exportMovie(app,t,processed,withText,share,update)
+                } else if (share) {
+                    Store.export(app, t, processed, resolve, fps, tc, auto, outputFormat, withText, update)
                 } else {
-                    Store.downloadExport(app, t, processed, resolve, fps, tc, auto, outputFormat, update)
+                    Store.downloadExport(app, t, processed, resolve, fps, tc, auto, outputFormat, withText, update)
                     null
                 }
                 Session.status.value = if (share) "" else "Сохранено в «Загрузки/prorec»"
@@ -170,7 +179,8 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                     is SecurityException, is java.io.FileNotFoundException -> "Нет доступа к записи. Проверь папку с исходником."
                     is ExportSpaceNeeded -> checkNotNull(e.message)
                     is java.io.IOException -> "Не удалось записать файл. Проверь свободное место."
-                    else -> if (processed && outputFormat == "FLAC") "Не удалось создать FLAC. Попробуй WAV."
+                    else -> if (video) "Не удалось создать видео. Проверь кодеки и свободное место."
+                            else if (processed && outputFormat == "FLAC") "Не удалось создать FLAC. Попробуй WAV."
                             else "Не удалось подготовить файл. Проверь исходную запись."
                 }
                 Session.status.value = message
@@ -187,7 +197,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         progress?.takeIf { it.token == pending && it.share }?.cancelled?.set(true)
         close()
     }
-    Sheet(if (resolve) "DaVinci Resolve" else "Экспорт аудио", ::dismiss) {
+    Sheet(if (video) "Экспорт видео" else if (resolve) "DaVinci Resolve" else "Экспорт аудио", ::dismiss) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(48.dp).background(colors.primaryContainer, RoundedCornerShape(18.dp)), Alignment.Center) {
                 Glyph(if (resolve) "folder-with-files" else "soundwave-bold", 26, colors.onPrimaryContainer)
@@ -219,7 +229,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
                 }
             }
         }
-        if (mix) {
+        if (mix && !video) {
             val supported = formats.filterKeys { it != "FLAC" || t.config.rate <= 48000 }
             ExportMenu("Формат", formats.getValue(format), supported.values.toList(), !busy, Modifier.fillMaxWidth()) { label ->
                 format = formats.entries.first { it.value == label }.key
@@ -228,10 +238,22 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
         val size = remember(t.id, t.frames, t.audioBytes, mix, format) {
             t.estimatedAudioBytes(mix, format)?.let { " Около ${displayBytes(it)}." }.orEmpty()
         }
-        Text((if (mix) "Пресет «${t.config.recipe.name}» и правки уровня применятся к копии."
+        if (video) Caption("MP4 · H.264 + AAC · 16:9. Волна и название записи на тёмном фоне.")
+        else Text((if (mix) "Пресет «${t.config.recipe.name}» и правки уровня применятся к копии."
               else "Копия исходной записи без обработки и перекодирования.") + size,
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
+        if (video || resolve) {
+            if (hasText) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    .toggleable(captions,enabled=!busy,role=Role.Switch) { captions=it }.padding(10.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(if (video) "Субтитры поверх видео" else "Добавить субтитры SRT",Modifier.weight(1f))
+                    Switch(captions,null,enabled=!busy)
+                }
+                if (resolve && captions) Caption("Импортируй SRT на дорожку субтитров с начала аудиоклипа.")
+            } else if (speechEnabled) Caption("Для субтитров сначала создай расшифровку в дубле.")
+        }
         if (resolve) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 @Composable fun FrameRate(modifier: Modifier) {
@@ -272,7 +294,7 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit) {
             }
             Column(Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(22.dp))
                 .padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("ZIP · аудио, XML и EDL", fontWeight = FontWeight.SemiBold, color = colors.primary)
+                Text(if (captions && hasText) "ZIP · аудио, XML, EDL и SRT" else "ZIP · аудио, XML и EDL", fontWeight = FontWeight.SemiBold, color = colors.primary)
                 Text(when {
                     t.marks.isEmpty() -> "В записи пока нет меток. Их можно добавить перед экспортом."
                     !automatic && autoCount == t.marks.size -> "В записи есть только автометки. Включи их, чтобы перенести в Resolve."
@@ -352,6 +374,7 @@ private fun shareExport(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = when (file.extension) {
+            "mp4" -> "video/mp4"
             "zip" -> "application/zip"
             "flac" -> "audio/flac"
             else -> "audio/wav"

@@ -24,7 +24,13 @@ Choose a folder in **Настройки → Место сохранения**. A
 
 ## Live captions
 
-The [offline speech build](app/src/speech) shows words and speaker labels while you record in Russian, English or Ukrainian. Tap the **dB** button for gain. Open **Расшифровка** on a saved take to search the text or tap a line to jump to the audio.
+The [offline speech build](app/src/speech) shows words and speakers in Russian, English or Ukrainian. Tap **dB** for gain. During playback, tap a word to jump half a second before it. For older transcripts, tap **Уточнить** to get word timing.
+
+## Edit and share
+
+- **Редактировать** — select a range, then keep it (**Оставить**) or remove it (**Вырезать**). Repeat as needed and save a new take with **Сохранить копию**.
+- **Видео** — export an MP4 with a waveform and optional burned-in captions.
+- **DaVinci Resolve** — enable **Добавить субтитры SRT** for a separate subtitle file. Place it at the start of the audio clip.
 
 ## Match your phone
 
