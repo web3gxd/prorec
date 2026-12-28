@@ -1,5 +1,6 @@
 package dev.sona.recorder
 
+import androidx.compose.ui.text.font.*
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -27,7 +28,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
@@ -71,7 +71,7 @@ class MainActivity:ComponentActivity(){
             }}
             CompositionLocalProvider(LocalRecorderPalette provides palette) {
                 val colors = palette.active
-                MaterialExpressiveTheme(colorScheme = colors) {
+                MaterialExpressiveTheme(colorScheme = colors, typography = onestTypography) {
                     Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
                         Prorec(appearance) {
                             appearance = it
@@ -243,3 +243,28 @@ fun db(v:Float)=20f*log10(v.coerceAtLeast(0.00001f))
 fun Config.hz()=if(rate==44100)"44,1 кГц" else "${rate/1000} кГц"
 fun Config.short()=when(format){"WAV32"->"WAV 32F";"WAV24"->"WAV 24";"WAV16"->"WAV 16";else->"FLAC"}
 fun Config.channel()=if(channels==1)"Моно" else "Стерео"
+
+internal val Onest = FontFamily((1..9).map { step ->
+    val weight = FontWeight(step * 100)
+    Font(R.font.onest, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+})
+
+private val onestTypography = Typography().run {
+    copy(
+        displayLarge = displayLarge.copy(fontFamily = Onest),
+        displayMedium = displayMedium.copy(fontFamily = Onest),
+        displaySmall = displaySmall.copy(fontFamily = Onest),
+        headlineLarge = headlineLarge.copy(fontFamily = Onest),
+        headlineMedium = headlineMedium.copy(fontFamily = Onest),
+        headlineSmall = headlineSmall.copy(fontFamily = Onest),
+        titleLarge = titleLarge.copy(fontFamily = Onest),
+        titleMedium = titleMedium.copy(fontFamily = Onest),
+        titleSmall = titleSmall.copy(fontFamily = Onest),
+        bodyLarge = bodyLarge.copy(fontFamily = Onest),
+        bodyMedium = bodyMedium.copy(fontFamily = Onest),
+        bodySmall = bodySmall.copy(fontFamily = Onest),
+        labelLarge = labelLarge.copy(fontFamily = Onest),
+        labelMedium = labelMedium.copy(fontFamily = Onest),
+        labelSmall = labelSmall.copy(fontFamily = Onest),
+    )
+}

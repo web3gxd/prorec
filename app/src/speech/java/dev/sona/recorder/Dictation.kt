@@ -13,12 +13,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.BaselineShift
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.*
+
 
 @Composable
 internal fun SpeechSettings() {
@@ -48,7 +48,25 @@ internal fun SpeechSettings() {
 @Composable
 internal fun LiveText(live: Live, modifier: Modifier, compact: Boolean) {
     val state by captions.collectAsStateWithLifecycle()
-    val current = state.takeIf { it.id == live.take.id }
+    val incoming = state.takeIf { it.id == live.take.id }
+    var displayed by remember(live.take.id) { mutableStateOf<CaptionState?>(null) }
+    // Coalesce unstable partial revisions without delaying appends or final results.
+    val latest by rememberUpdatedState(incoming)
+    LaunchedEffect(live.take.id) {
+        snapshotFlow { latest }.collect { next ->
+            val old = displayed?.rows?.lastOrNull()?.text.orEmpty()
+            val text = next?.rows?.lastOrNull()?.text.orEmpty()
+            if (next?.draft == true && !text.startsWith(old)) {
+                delay(180)
+                // TinyASR may drop the last token briefly while replacing it.
+                val pending = latest
+                val revised = pending?.rows?.lastOrNull()?.text.orEmpty()
+                if (pending?.draft == true && revised.length < old.length && old.startsWith(revised)) delay(150)
+            }
+            displayed = latest
+        }
+    }
+    val current = displayed
     val row = current?.rows?.lastOrNull()
     val colors = MaterialTheme.colorScheme
     val speaker = row?.speaker ?: 0
@@ -66,7 +84,7 @@ internal fun LiveText(live: Live, modifier: Modifier, compact: Boolean) {
             if (prior != null) {
                 val label = if(prior.speaker > 0 && prior.speaker != speaker) "Спикер ${prior.speaker}   " else ""
                 Text(label + prior.text.takeLast(88), color=colors.onSurfaceVariant.copy(alpha=.78f),
-                    fontSize=16.sp, lineHeight=22.sp, maxLines=2, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    fontSize=16.sp, lineHeight=22.sp, minLines=2, maxLines=2, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -91,7 +109,7 @@ internal fun LiveText(live: Live, modifier: Modifier, compact: Boolean) {
             },color=colors.onSurfaceVariant,fontSize=if(compact) 18.sp else 22.sp)
         } else {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                key(row.start) { FormingText(row.text,current.draft,compact,accent) }
+                FormingText(row.text,current.draft,compact,accent)
             }
         }
     }
@@ -100,33 +118,30 @@ internal fun LiveText(live: Live, modifier: Modifier, compact: Boolean) {
 @Composable
 private fun FormingText(text: String,draft: Boolean,compact: Boolean,accent: androidx.compose.ui.graphics.Color) {
     val ink = MaterialTheme.colorScheme.onSurface
-    val tick = remember { Animatable(0f) }
-    val births = remember { mutableListOf<Long>() }
-    var previous by remember { mutableStateOf("") }
-    var origin by remember { mutableLongStateOf(0L) }
-    val draftAlpha by animateFloatAsState(if(draft) .64f else 1f,tween(220),label="draft")
+    val reveal = remember { Animatable(1f) }
+    var shown by remember { mutableStateOf("") }
+    var from by remember { mutableIntStateOf(0) }
     LaunchedEffect(text) {
-        val now = android.os.SystemClock.uptimeMillis()
-        val prefix = previous.commonPrefixWith(text).length.coerceAtMost(births.size)
-        births.subList(prefix,births.size).clear()
-        for(i in prefix until text.length) births += now + min(160,(i-prefix)*17)
-        previous=text
-        origin=now
-        tick.snapTo(0f)
-        tick.animateTo(930f,tween(930,easing=LinearEasing))
+        // A revised timestamp or spelling must never replay an existing sentence.
+        val append = text.startsWith(shown)
+        from = if (append) shown.length else text.length
+        shown = text
+        if (append) {
+            reveal.snapTo(0f)
+            reveal.animateTo(1f,tween(170,easing=LinearOutSlowInEasing))
+        }
     }
-    val last = text.lastIndexOf(' ')+1
-    val elapsed = tick.value
+    val draftAlpha by animateFloatAsState(if(draft) .78f else 1f,tween(160),label="draft")
     val body = buildAnnotatedString {
-        append(text)
-        for(i in text.indices) {
-            val age = elapsed + (origin - (births.getOrNull(i) ?: origin))
-            val p = (age/265f).coerceIn(0f,1f)
-            val ease = 1f-(1f-p).pow(3)
-            val tint = lerp(accent,ink,((age-145)/600f).coerceIn(0f,1f))
-            val alpha = ease * if(i>=last) draftAlpha else 1f
-            if (age < 750 || alpha < 1f) addStyle(SpanStyle(color=tint.copy(alpha=alpha),
-                baselineShift=BaselineShift(-.21f*(1f-ease))),i,i+1)
+        append(shown)
+        val last = shown.lastIndexOf(' ') + 1
+        val t = reveal.value
+        if (from < shown.length && t < 1f) {
+            val tint = lerp(accent,ink,t).copy(alpha=.35f+.65f*t)
+            addStyle(SpanStyle(color=tint),from,shown.length)
+            if (draft) addStyle(SpanStyle(color=tint.copy(alpha=tint.alpha*draftAlpha)),maxOf(last,from),shown.length)
+        } else if (draftAlpha < 1f && last < shown.length) {
+            addStyle(SpanStyle(color=ink.copy(alpha=draftAlpha)),last,shown.length)
         }
     }
     Text(body,fontSize=if(compact) 20.sp else 25.sp,lineHeight=if(compact) 27.sp else 34.sp,

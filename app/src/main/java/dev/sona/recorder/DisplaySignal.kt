@@ -1,5 +1,11 @@
 package dev.sona.recorder
 
+import kotlin.math.sqrt
+
+// Display only. Suppress the visual noise floor below -60 dBFS.
+internal fun waveHeight(peak: Float): Float =
+    ((sqrt(peak.coerceIn(0f,1f)) - .031623f) / .968377f).coerceIn(0f,1f)
+
 /** Project actual time intervals. The last overview bin may contain just one sample. */
 internal class PeakColumns(private val points: List<Float>, frames: Long, rate: Int, private val columns: Int) {
     private val width = overviewSpan(rate, frames)

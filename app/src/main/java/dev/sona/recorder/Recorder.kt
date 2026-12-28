@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlin.math.*
 import java.util.Locale
 
@@ -180,7 +181,7 @@ private fun TimePanel(c: Config, live: Live?, busy: Boolean, label: String,
                 withStyle(SpanStyle(color = colors.primary, fontSize = .58.em, letterSpacing = (-.03).em)) {
                     append(".%02d".format(Locale.US, ms / 10 % 100))
                 }
-            }, style = TextStyle(fontSize = size, fontWeight = FontWeight.Medium,
+            }, style = TextStyle(fontFamily = Onest, fontSize = size, fontWeight = FontWeight.Medium,
                 fontFeatureSettings = "tnum", letterSpacing = (-.04).em),
                 maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = if (short) 0.dp else 3.dp)
                     .clearAndSetSemantics { contentDescription = "Длительность " + clock(ms) })
@@ -402,7 +403,7 @@ private fun GainPanel(c: Config, live: Live?, gain: Float, change: (Float) -> Un
                         fontSize = 12.sp, color = colors.error)
                 }
                 Text(gainText(gain), color = colors.primary, fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                    fontSize = 17.sp, style = TextStyle(fontFamily = Onest, fontFeatureSettings = "tnum"))
             }
         }
         if (!c.recipe.bypass) GainControl(gain, change)
@@ -562,7 +563,7 @@ private fun MeterScale(stereo: Boolean) {
         content = {
             for (db in meterTicks) {
                 Text(db.toString().replace('-', '−'), fontSize = 10.sp, lineHeight = 13.sp,
-                    color = LocalRecorderPalette.current.monitor.scale, style = TextStyle(fontFeatureSettings = "tnum"))
+                    color = LocalRecorderPalette.current.monitor.scale, style = TextStyle(fontFamily = Onest, fontFeatureSettings = "tnum"))
             }
         }
     ) { items, constraints ->
@@ -634,28 +635,56 @@ private fun MeterLine(label: String, amplitude: Float, frame: Long, roomy: Boole
         Text(shown, Modifier.width(if (roomy) 68.dp else meterValue), maxLines = 1,
             textAlign = TextAlign.End, color = if (held >= -.1f) Coral else monitor.meterValue,
             fontSize = 12.sp, lineHeight = if (stereo) 15.sp else 20.sp,
-            style = TextStyle(fontFeatureSettings = "tnum"))
+            style = TextStyle(fontFamily = Onest, fontFeatureSettings = "tnum"))
     }
 }
 
 @Composable fun Wave(points:List<Float>,modifier:Modifier,live:Boolean=false,marks:List<Mark> = emptyList(),end:Long=0,rate:Int=48000,position:Float?=null){
     val monitor = LocalRecorderPalette.current.monitor
-    Canvas(modifier){
+    // A small playout buffer lets the display scroll at refresh rate between audio packets.
+    val cursor = remember(live,rate) { mutableLongStateOf(end) }
+    if (live) {
+        val target by rememberUpdatedState(end)
+        LaunchedEffect(rate) {
+            var last = withFrameNanos { it }
+            while (true) {
+                val now = withFrameNanos { it }
+                val step = (now-last)*rate/1_000_000_000L
+                last = now
+                val lag = target-cursor.longValue
+                cursor.longValue = when {
+                    lag < 0 || lag > rate/2 -> target
+                    lag > 0 -> minOf(target, cursor.longValue + (step + (lag-rate/12)/8).coerceAtLeast(step/2 + 1))
+                    else -> target
+                }
+                if (cursor.longValue == target) {
+                    snapshotFlow { target }.first { it != cursor.longValue }
+                    last = withFrameNanos { it }
+                }
+            }
+        }
+    }
+    Canvas(modifier.clipToBounds()){
         val mid=size.height/2
         val n=(size.width/3.5.dp.toPx()).toInt().coerceIn(20,140)
         val dx=size.width/n
         val start=if(live)points.size-n else 0
         val full=if(live)1f else (points.maxOrNull()?:1f).coerceAtLeast(.001f)
         val overview = if (live) null else PeakColumns(points, end, rate, n)
-        repeat(n){i->
+        val shift = if (live) (ceil(end * 25.0 / rate) - cursor.longValue * 25.0 / rate).toFloat().coerceIn(0f,14f) else 0f
+        val thin = 1.dp.toPx()
+        val width = dx*.61f
+        if (live) drawLine(monitor.silent,Offset(0f,mid),Offset(size.width,mid),thin)
+        for (i in -ceil(shift).toInt() until n) {
             val v = overview?.peak(i) ?: points.getOrNull(start + i) ?: 0f
-            val h=max(1.dp.toPx(),mid*.94f*(v/full).coerceIn(0f,1f).pow(if(live).32f else .62f))
-            val x=(i+.5f)*dx
+            val h=if (live) mid*.94f*waveHeight(v) else max(thin,mid*.94f*(v/full).coerceIn(0f,1f).pow(.62f))
+            if (live && h < thin*.5f) continue
+            val x=(i+.5f+shift)*dx
             val color=when{v>=INPUT_PEAK->Coral;v>.7f->Color(0xffffd39c);v==0f->monitor.silent;position!=null&&i<n*position->monitor.played;else->monitor.wave}
-            drawLine(color,Offset(x,mid-h),Offset(x,mid+h),dx*.61f,StrokeCap.Round)
+            drawLine(color,Offset(x,mid-h),Offset(x,mid+h),if(live) min(width,h*1.5f) else width,StrokeCap.Round)
         }
         if(end>0 && size.width >= 4f)marks.forEach{m->
-            val f=if(live) liveMarkFraction(m.frame, end, rate, n) else m.frame.toFloat()/end
+            val f=if(live) liveMarkFraction(m.frame, end, rate, n) + shift/n else m.frame.toFloat()/end
             if(f in 0f..1f){
                 val x=(size.width*f).coerceIn(2f,size.width-2)
                 drawLine(markColor(m.kind),Offset(x,0f),Offset(x,size.height),1.2.dp.toPx())

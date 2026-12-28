@@ -109,6 +109,43 @@ class SpeechTest {
             captions.value=CaptionState(t.id,listOf(Line(300000,1,"Какой момент оставим для монтажа?"),
                 Line(560000,2,"Давай начнём с того, как мы впервые услышали этот звук.")),true)
             Thread.sleep(2400)
+            if (InstrumentationRegistry.getArguments().getString("motion") == "yes") {
+                val frames = mutableListOf<android.graphics.Bitmap>()
+                val start = SystemClock.uptimeMillis()
+                while (true) {
+                    val ms = SystemClock.uptimeMillis() - start
+                    if (ms > 2300) break
+                    val phrase = when {
+                        ms < 300 -> "Давай начнём с того, как мы впервые услышали этот звук."
+                        ms < 420 -> "Давай начнем с того, как мы впервые услышали это"
+                        ms < 560 -> "Давай начнём с того, как мы впервые услышали этот"
+                        ms < 1050 -> "Давай начнём с того, как мы впервые услышали этот звон."
+                        ms < 1250 -> "Давай начнём с того, как мы впервые услышали этот звон. И"
+                        else -> "Давай начнём с того, как мы впервые услышали этот звон. И потом переслушаем."
+                    }
+                    val state = captions.value
+                    captions.value = state.copy(rows=state.rows.take(1)+Line(if(ms<300) 560000 else 560320,2,phrase),draft=ms<1800)
+                    val advance = (ms + 39) / 40
+                    Session.live.value=sample.copy(take=t.copy(frames=t.frames+ms*48),wave=List(140) { i ->
+                        if (i<55) .0004f else sample.wave[(i+advance.toInt())%154]
+                    })
+                    lab.runOnMainSync {
+                        val v = activity.window.decorView
+                        val b = android.graphics.Bitmap.createBitmap(v.width/2,v.height/2,android.graphics.Bitmap.Config.ARGB_8888)
+                        v.draw(android.graphics.Canvas(b).apply { scale(.5f,.5f) })
+                        frames.add(b)
+                    }
+                    Thread.sleep((start+frames.size*33L-SystemClock.uptimeMillis()).coerceAtLeast(1))
+                }
+                java.util.zip.ZipOutputStream(File(ctx.cacheDir,"motion.zip").outputStream()).use { z ->
+                    frames.forEachIndexed { i,b ->
+                        z.putNextEntry(java.util.zip.ZipEntry("frame$i.png"))
+                        b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,z)
+                        z.closeEntry()
+                        b.recycle()
+                    }
+                }
+            }
             lab.runOnMainSync {
                 val v = activity.window.decorView
                 val bitmap = android.graphics.Bitmap.createBitmap(v.width,v.height,android.graphics.Bitmap.Config.ARGB_8888)

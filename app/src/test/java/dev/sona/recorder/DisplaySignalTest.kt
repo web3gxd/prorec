@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DisplaySignalTest {
+    @Test fun liveWaveHasAThinFloorAndKeepsPeaks() {
+        assertEquals(0f, waveHeight(.001f), 0f)
+        assertTrue(waveHeight(.01f) in .06f.. .08f)
+        assertTrue(waveHeight(.25f) in .45f.. .5f)
+        assertEquals(1f, waveHeight(1f), .00001f)
+    }
+
     @Test fun peakExpiresRelativeToItsOwnTimestamp() {
         val hold = PeakHold()
         assertEquals(-64f, hold.update(0, -64f), 0f)
