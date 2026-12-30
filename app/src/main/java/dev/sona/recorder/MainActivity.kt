@@ -37,8 +37,21 @@ import java.util.Locale
 import kotlin.math.*
 
 class MainActivity:ComponentActivity(){
+    private var tileStart by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        tileStart = RecordTile.consume(intent)
+    }
+
+    override fun onStop() {
+        tileStart = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        tileStart = savedInstanceState == null && RecordTile.consume(intent)
         enableEdgeToEdge()
         window.decorView.isSoundEffectsEnabled=false
         if(!initialized){
@@ -73,7 +86,7 @@ class MainActivity:ComponentActivity(){
                 val colors = palette.active
                 MaterialExpressiveTheme(colorScheme = colors, typography = onestTypography) {
                     Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
-                        Prorec(appearance) {
+                        Prorec(appearance,tileStart,{ tileStart=false }) {
                             appearance = it
                             it.save(prefs)
                         }
@@ -95,7 +108,7 @@ fun command(ctx:Context,action:String,block:Intent.()->Unit={}){
 }
 
 @Composable
-private fun Prorec(appearance: Appearance, theme: (Appearance) -> Unit) {
+private fun Prorec(appearance: Appearance, tileStart: Boolean, consumeTile: () -> Unit, theme: (Appearance) -> Unit) {
     val context=LocalContext.current
     val c by Session.config.collectAsState()
     val live by Session.live.collectAsStateWithLifecycle()
@@ -157,6 +170,16 @@ private fun Prorec(appearance: Appearance, theme: (Appearance) -> Unit) {
             context.getSharedPreferences("sona",0).edit { putBoolean("asked",true) }
         }
         if(missing.isNotEmpty()){pending=action;request.launch(missing.toTypedArray())}else launch(action)
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val phase by lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(tileStart,phase,busy) {
+        if (!tileStart || phase != androidx.lifecycle.Lifecycle.State.RESUMED || busy) return@LaunchedEffect
+        consumeTile()
+        page="rec"
+        chosen=""
+        modal=""
+        if (pending.isEmpty()) begin("start")
     }
     val selected=takes.find{it.id==chosen}
     BackHandler(enabled=page!="rec"&&modal.isEmpty()) {if(chosen.isNotEmpty())chosen="" else page="rec"}

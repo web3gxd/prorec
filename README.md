@@ -22,6 +22,10 @@ Android 10+ · Russian interface · Works offline
 
 Choose a folder in **Настройки → Место сохранения**. Android deletes app-only recordings when you uninstall prorec.
 
+## Quick recording
+
+Open Android Quick Settings, tap the pencil and add **prorec**. Tap the tile to start recording. Tap again to return to the current take. Allow microphone access the first time.
+
 ## Live captions
 
 The [offline speech build](app/src/speech) shows words and speakers in Russian, English or Ukrainian. Tap **dB** for gain. During playback, tap a word to jump half a second before it. For older transcripts, tap **Уточнить** to get word timing.
