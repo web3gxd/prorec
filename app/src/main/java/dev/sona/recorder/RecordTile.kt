@@ -63,7 +63,11 @@ class RecordTile : TileService() {
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(this,41,intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_ONE_SHOT))
-        } else startActivityAndCollapse(intent)
+        } else {
+            // The PendingIntent overload does not exist before API 34.
+            //noinspection StartActivityAndCollapseDeprecated
+            startActivityAndCollapse(intent)
+        }
     }
 
     companion object {
