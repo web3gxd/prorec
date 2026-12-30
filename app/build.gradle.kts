@@ -17,8 +17,8 @@ android {
         applicationId = "dev.sona.recorder"
         minSdk = 29
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.4.1"
+        versionCode = 9
+        versionName = "1.5.0"
         if (speech) ndk { abiFilters.add("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

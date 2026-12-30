@@ -10,6 +10,7 @@ internal fun Take.estimatedAudioBytes(mix: Boolean, format: String): Long? {
     if (!mix && audioBytes > 0) return audioBytes
     val output = if (mix) format else config.format
     if (output == "FLAC" || frames <= 0) return null
+    if (output == Lecture.FORMAT) return Lecture.bytes(frames)
     return AudioFiles.waveSize(config.rate, config.channels, output, frames)
 }
 

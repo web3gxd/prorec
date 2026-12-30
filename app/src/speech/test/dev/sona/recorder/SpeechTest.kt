@@ -52,6 +52,10 @@ class SpeechTest {
         org.junit.Assume.assumeTrue(name + ".raw" in lab.context.assets.list("").orEmpty())
         return lab.context.assets.open(name + ".raw").use { it.readBytes() }
     }
+    @Test fun lecture() {
+        val pair = fixture("denis") + fixture("irina")
+        checkAudio("lecture", pair + pair, "ru", Lecture.FORMAT)
+    }
     @Test fun english() = checkAudio("dialog",fixture("en"),"en","WAV16")
     @Test fun englishLong() = checkAudio("dialog2",fixture("en2"),"en","WAV32")
     @Test fun russian() {

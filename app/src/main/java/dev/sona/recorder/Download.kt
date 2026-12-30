@@ -54,6 +54,7 @@ internal fun publishDownload(
         put(MediaStore.MediaColumns.MIME_TYPE, when (name.substringAfterLast('.')) {
             "mp4" -> "video/mp4"
             "zip" -> "application/zip"
+            "opus" -> "audio/ogg"
             "flac" -> "audio/flac"
             else -> "audio/x-wav"
         })

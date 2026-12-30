@@ -21,11 +21,12 @@ data class Config(
             Recipe.parse(o.getJSONObject("recipe")),o.optDouble("gain",0.0).toFloat(),
             o.optString("folder"),o.optString("deviceName"),o.optBoolean("duplicateDeviceName")).also {
                 require(it.rate in 8000..192000 && it.channels in 1..2 && it.format in formats)
+                require(it.format != Lecture.FORMAT || (it.rate == Lecture.RATE && it.channels == 1))
                 require(it.gain in -24f..24f)
             }
     }
 }
-val formats=linkedMapOf("WAV32" to "WAV · 32-bit float", "FLAC" to "FLAC · без потерь", "WAV24" to "WAV · 24 бит", "WAV16" to "WAV · 16 бит")
+val formats=linkedMapOf("WAV32" to "WAV · 32-bit float", "FLAC" to "FLAC · без потерь", "WAV24" to "WAV · 24 бит", "WAV16" to "WAV · 16 бит", Lecture.FORMAT to "Лекция · Opus")
 val types=linkedMapOf("note" to "Метка", "good" to "Удачный дубль", "redo" to "Переснять", "sync" to "Синхронизация","custom" to "Своя метка")
 data class Mark(val frame:Long,val label:String,val kind:String)
 data class Gain(val frame:Long,val db:Float)
@@ -38,7 +39,7 @@ data class Take(
     val media:String="", val sidecar:String="", val created:Long=System.currentTimeMillis(),
     val legacyName:Boolean=false, val audioBytes:Long=0L
 ) {
-    val ext get()=if(config.format=="FLAC") "flac" else "wav"
+    val ext get()=audioExtension(config.format)
     // Keep files and persisted URIs from 1.0 exactly where the user left them.
     val basename get()=(if(legacyName)"SONA_" else "prorec_")+id
     val sideName get()=basename+if(legacyName)".sona.json" else ".prorec.json"
@@ -87,4 +88,10 @@ object Session {
     val busy=MutableStateFlow(false)
     val revision=MutableStateFlow(0)
     val tasks=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.IO)
+}
+
+internal fun audioExtension(format: String) = when (format) {
+    Lecture.FORMAT -> "opus"
+    "FLAC" -> "flac"
+    else -> "wav"
 }

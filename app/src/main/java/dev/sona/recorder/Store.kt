@@ -341,31 +341,31 @@ object Store {
         includeAuto: Boolean, fmt: String, share: Boolean, includeText: Boolean, progress: ExportProgress
     ): File? {
         val dir = File(ctx.cacheDir, (if (share) "share/" else "source/export-") + UUID.randomUUID())
-        val ext = if (!processed) t.ext else if (fmt == "FLAC") "flac" else "wav"
+        val ext = if (!processed) t.ext else audioExtension(fmt)
         val base = exportBasename(t.title, t.basename) + if (processed) "_mix" else ""
         val file = File(dir, "$base.$ext")
         val target = if (resolve) File(dir, "${base}_Resolve.zip") else file
         val srt = if (resolve && includeText) subtitles(requireNotNull(Transcript.read(speechFile(ctx,t))).cues(t.millis)).also {
             check(it.isNotBlank())
         } else null
-        val stageFlac = processed && fmt == "FLAC"
+        val stageEncoded = processed && (fmt == "FLAC" || fmt == Lecture.FORMAT)
         var keep = false
         try {
-            if (share || resolve || stageFlac) check(dir.mkdirs()) { "Нет места для экспорта" }
+            if (share || resolve || stageEncoded) check(dir.mkdirs()) { "Нет места для экспорта" }
             return withSource(ctx, t, { progress("Открываю исходник", 0, 0) }) { source ->
-                // STREAMINFO needs a seek and the FLAC decoder validates the finished file.
-                if (stageFlac) render(t, source, file, fmt, progress)
+                // Validate encoded files before publishing them.
+                if (stageEncoded) render(t, source, file, fmt, progress)
                 val mediaBytes = when {
                     !processed -> source.length()
-                    stageFlac -> file.length()
+                    stageEncoded -> file.length()
                     else -> t.estimatedAudioBytes(true, fmt)
                 }
-                if (!share || resolve || !stageFlac) checkExportSpace(ctx, share, mediaBytes)
+                if (!share || resolve || !stageEncoded) checkExportSpace(ctx, share, mediaBytes)
                 if (!processed) verifyOriginal(source, t, progress)
                 fun audio(out: OutputStream) {
                     when {
-                        processed && !stageFlac -> writeMixWave(t, source, out, fmt, progress)
-                        else -> copyMedia(if (stageFlac) file else source, out, when {
+                        processed && !stageEncoded -> writeMixWave(t, source, out, fmt, progress)
+                        else -> copyMedia(if (stageEncoded) file else source, out, when {
                             resolve -> "Собираю архив"
                             share -> "Копирую оригинал"
                             else -> "Сохраняю в загрузки"
@@ -379,17 +379,17 @@ object Store {
                     publishDownload(ctx, target.name, progress, if (resolve) null else mediaBytes, ::write)
                     return@withSource null
                 }
-                if (!stageFlac || resolve) target.outputStream().buffered(128 * 1024).use(::write)
+                if (!stageEncoded || resolve) target.outputStream().buffered(128 * 1024).use(::write)
                 when {
                     resolve -> {
                         java.util.zip.ZipFile(target).use { zip ->
                             check(zip.size() == (if (srt==null) 3 else 4) && zip.getEntry(file.name).size > 0)
                             check(zip.getEntry("$base.xml").size > 0 && zip.getEntry("$base.edl").size > 0)
                         }
-                        if (stageFlac) file.delete()
+                        if (stageEncoded) file.delete()
                     }
                     !processed -> verifyOriginal(file, t, progress)
-                    !stageFlac -> check(AudioFiles.verify(file, fmt, t.config.rate, t.config.channels, t.frames))
+                    !stageEncoded -> check(AudioFiles.verify(file, fmt, t.config.rate, t.config.channels, t.frames))
                 }
                 progress("Завершаю экспорт", 0, 0)
                 keep = true

@@ -159,15 +159,21 @@ private fun FormatOptions(c: Config, change: (Config) -> Unit) {
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         formats.forEach { (format, title) ->
             val note = when (format) {
+                Lecture.FORMAT -> "48 кбит/с · моно · около 24 МБ/ч"
                 "WAV32" -> "Максимальный запас при обработке"
                 "FLAC" -> "24 бита · 44,1 или 48 кГц"
                 "WAV24" -> "24-битный PCM для монтажа"
                 else -> "16-битный PCM для совместимости"
             }
             Choice(title, note, c.format == format) {
-                change(c.copy(format = format, rate = if (format == "FLAC") minOf(48000, c.rate) else c.rate))
+                if (format == Lecture.FORMAT) change(c.copy(format = format, rate = Lecture.RATE, channels = 1))
+                else change(c.copy(format = format, rate = if (format == "FLAC") minOf(48000, c.rate) else c.rate))
             }
         }
+    }
+    if (c.format == Lecture.FORMAT) {
+        Caption("Для длинных разговоров и лекций. Запись сразу в Opus с потерями · 48 кГц · моно. Два часа займут около 48 МБ.")
+        return
     }
     Label("Частота дискретизации, кГц")
     val rates = if (c.format == "FLAC") listOf(44100, 48000) else listOf(44100, 48000, 96000)

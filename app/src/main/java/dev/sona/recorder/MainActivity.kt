@@ -264,7 +264,7 @@ fun clock(ms:Long):String {
 fun gainText(db:Float)=if(abs(db)<.05) "0 дБ" else "%+.1f дБ".format(Locale.US,db).replace(".0 "," ")
 fun db(v:Float)=20f*log10(v.coerceAtLeast(0.00001f))
 fun Config.hz()=if(rate==44100)"44,1 кГц" else "${rate/1000} кГц"
-fun Config.short()=when(format){"WAV32"->"WAV 32F";"WAV24"->"WAV 24";"WAV16"->"WAV 16";else->"FLAC"}
+fun Config.short()=when(format){"WAV32"->"WAV 32F";"WAV24"->"WAV 24";"WAV16"->"WAV 16";Lecture.FORMAT->"Opus 48";else->"FLAC"}
 fun Config.channel()=if(channels==1)"Моно" else "Стерео"
 
 internal val Onest = FontFamily((1..9).map { step ->

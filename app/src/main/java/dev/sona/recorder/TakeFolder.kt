@@ -129,7 +129,7 @@ internal class TakeFolder(private val cr: ContentResolver, path: String) {
     }
 
     fun save(t: Take, file: File): Take {
-        val uri = create(file.name, if (t.ext == "wav") "audio/x-wav" else "audio/flac")
+        val uri = create(file.name, when (t.ext) { "wav" -> "audio/x-wav"; "opus" -> "audio/ogg"; else -> "audio/flac" })
         val size = file.length()
         val source = checkNotNull(cr.openOutputStream(uri, "w")).use { output ->
             file.inputStream().use { digest(it, size, output) }

@@ -355,9 +355,11 @@ class Capture : Service() {
             // NaN or infinity from a driver must not poison the filters or the rest of the take.
             val bad = replaceInvalidSamples(samples, n)
             // Keep the clean client samples before processing the monitoring copy.
-            floats.position(0)
-            floats.put(samples, 0, n)
-            output.write(bytes, 0, n * 4)
+            if (output is Lecture.Output) output.append(samples, n) else {
+                floats.position(0)
+                floats.put(samples, 0, n)
+                output.write(bytes, 0, n * 4)
+            }
             speech?.submit(samples, n)
             if (bad >= 0) {
                 if (signal.frames >= invalidUntil) {

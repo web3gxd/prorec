@@ -4,7 +4,9 @@
 
 # prorec
 
-**Record in WAV or FLAC. Adjust the sound later.** prorec keeps the original audio and saves your edits separately.
+**Record in WAV, FLAC or Opus. Adjust the sound later.** prorec keeps the original audio and saves your edits separately.
+
+For long recordings, choose **Лекция · Opus** in format settings. About 24 MB per hour · mono · 48 kbps · lossy.
 
 Android 10+ · Russian interface · Works offline
 

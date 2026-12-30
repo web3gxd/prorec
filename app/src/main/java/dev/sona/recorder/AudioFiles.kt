@@ -51,7 +51,19 @@ object AudioFiles {
     ) {
         val originalBytes = source.length()
         writeSafe(source, dest) { temp ->
-            temp.outputStream().buffered().use { out ->
+            if (format == Lecture.FORMAT) {
+                require(rate == Lecture.RATE && channels == 1 && frames > 0)
+                Lecture.Output(temp).use { writer ->
+                    val samples = FloatArray(BLOCK)
+                    var left = frames
+                    while (left > 0) {
+                        val count = minOf(left, BLOCK.toLong()).toInt()
+                        check(read(samples, count) == count)
+                        writer.append(samples, count)
+                        left -= count
+                    }
+                }
+            } else temp.outputStream().buffered().use { out ->
                 streamPcm(out, format, rate, channels, frames, read)
             }
             check(source.length() == originalBytes) { "Размер исходника изменился при экспорте" }
@@ -150,7 +162,9 @@ object AudioFiles {
         if (!header.matches(c.format, c.rate, c.channels, take.frames)) return false
         if (header.fileBytes > 0 && take.audioBytes > 0 && header.fileBytes != take.audioBytes) return false
         // Old FLAC metadata has no encoded length. Full decoding still runs before export.
-        val expected = maxOf(header.fileBytes, take.audioBytes)
+        val expected = if (header.format == Lecture.FORMAT) Lecture.bytes(take.frames)
+            else maxOf(header.fileBytes, take.audioBytes)
+        if (take.audioBytes > 0 && take.audioBytes != expected) return false
         if (expected == 0L) return input.read() != -1
         if (size >= 0L) return size == expected
 
@@ -170,7 +184,11 @@ object AudioFiles {
         try {
             val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }
             frames > 0 && header.matches(format, rate, channels, frames) &&
-                if (format == "FLAC") streamFlac(file, null, progress) else file.length() == header.fileBytes
+                when (format) {
+                    Lecture.FORMAT -> Lecture.inspect(file, progress = progress) == frames
+                    "FLAC" -> streamFlac(file, null, progress)
+                    else -> file.length() == header.fileBytes
+                }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) { false }
@@ -185,6 +203,7 @@ object AudioFiles {
         private val header = file.inputStream().buffered().use { readHeader(DataInputStream(it)) }
         private val bytes = ByteBuffer.allocate(BLOCK * header.width).order(LITTLE_ENDIAN)
         private val wav: RandomAccessFile?
+        private var opus: Lecture.Reader? = null
         private var flac = 0L
         private var position = 0L
         private var closed = false
@@ -193,7 +212,10 @@ object AudioFiles {
             require(frames > 0 && header.matches(format, rate, channels, frames)) {
                 "Формат исходника не совпадает с метаданными"
             }
-            if (format == "FLAC") {
+            if (format == Lecture.FORMAT) {
+                wav = null
+                opus = Lecture.Reader(file, frames)
+            } else if (format == "FLAC") {
                 wav = null
                 try {
                     System.loadLibrary("sona_flac")
@@ -219,6 +241,8 @@ object AudioFiles {
             require(frame in 0..frames)
             if (wav != null) {
                 wav.seek(header.dataOffset + frame * channels * header.width)
+            } else if (opus != null) {
+                opus!!.seek(frame)
             } else if (frame < frames) {
                 check(seekFlac(flac, frame)) { "Не удалось перейти к позиции FLAC" }
             }
@@ -244,7 +268,7 @@ object AudioFiles {
                     at += count
                 }
             } else {
-                check(readFlac(flac, out, n)) { "Повреждённый блок FLAC" }
+                if (opus != null) opus!!.read(out, n) else check(readFlac(flac, out, n)) { "Повреждённый блок FLAC" }
             }
             position += n / channels
             return n
@@ -253,7 +277,9 @@ object AudioFiles {
         override fun close() {
             if (closed) return
             closed = true
-            if (wav != null) wav.close() else closeFlac(flac)
+            wav?.close()
+            opus?.close()
+            if (flac != 0L) closeFlac(flac)
         }
     }
 
@@ -261,6 +287,22 @@ object AudioFiles {
         writeSafe(file, raw) { temp ->
             DataInputStream(file.inputStream().buffered()).use { input ->
                 val header = readHeader(input)
+                if (header.format == Lecture.FORMAT) {
+                    val frames = Lecture.inspect(file)
+                    openPcm(file, header.format, header.rate, 1, frames).use { reader ->
+                        temp.outputStream().buffered().use { out ->
+                            val samples = FloatArray(BLOCK)
+                            val bytes = ByteBuffer.allocate(BLOCK * 4).order(LITTLE_ENDIAN)
+                            while (true) {
+                                val n = reader.read(samples)
+                                if (n == 0) break
+                                bytes.asFloatBuffer().put(samples, 0, n)
+                                out.write(bytes.array(), 0, n * 4)
+                            }
+                        }
+                    }
+                    return@writeSafe
+                }
                 require(header.frames > 0)
                 if (header.format == "FLAC") {
                     check(streamFlac(file, temp)) { "FLAC декодирован не полностью" }
@@ -338,7 +380,8 @@ object AudioFiles {
     private data class Header(val format: String, val rate: Int, val channels: Int, val frames: Long,
                               val fileBytes: Long = 0, val width: Int = 0, val dataOffset: Long = 0) {
         fun matches(fmt: String, hz: Int, count: Int, length: Long) =
-            format == fmt && rate == hz && channels == count && frames == length
+            format == fmt && rate == hz && channels == count &&
+                (if (format == Lecture.FORMAT) length > 0 else frames == length)
     }
 
     private fun readHeader(input: DataInputStream): Header = with(input) {
@@ -354,6 +397,10 @@ object AudioFiles {
             }
         }
         val magic = readInt()
+        if (magic == 0x4f676753) {
+            Lecture.readHead(this)
+            return Header(Lecture.FORMAT, Lecture.RATE, 1, -1, dataOffset = Lecture.HEAD)
+        }
         if (magic == 0x664c6143) { // fLaC, first metadata block must be STREAMINFO.
             require(readInt() and 0x7fffffff == 34)
             val minBlock = readUnsignedShort()

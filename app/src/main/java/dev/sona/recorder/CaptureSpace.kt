@@ -1,11 +1,11 @@
 package dev.sona.recorder
 
 internal val Config.captureBytesPerSecond: Int
-    get() = rate * channels * if (format == "WAV32") 4 else 8
+    get() = if (format == Lecture.FORMAT) Lecture.BYTES_PER_SECOND else rate * channels * if (format == "WAV32") 4 else 8
 
 /** Bytes available on the live recorder's internal volume. Float WAV closes in place. */
 internal class CaptureSpace(config: Config, available: Long, frames: Long = 0L) {
-    private val reserve = if (config.format == "WAV32") 0L else frames * config.channels * 4
+    private val reserve = if (config.format == "WAV32" || config.format == Lecture.FORMAT) 0L else frames * config.channels * 4
     private val free = available - reserve
     private val remaining = free - 16L * 1024 * 1024
     val canContinue = remaining > 0L

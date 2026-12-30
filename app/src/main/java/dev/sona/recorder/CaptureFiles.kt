@@ -27,11 +27,17 @@ internal class CaptureJournal {
 internal class CaptureFiles(private val dir: File) {
     val raw = File(dir, "capture.f32")
     val journal = File(dir, "pending.json")
+    private val lecture = File(dir, "capture.opus.incomplete")
     private val wave = File(dir, "capture.wav.incomplete")
     private val meta = File(dir, "take.json")
     fun audio(t: Take) = File(dir, t.basename + "." + t.ext)
 
     fun open(t: Take): FileOutputStream {
+        if (t.config.format == Lecture.FORMAT) {
+            require(t.config.rate == Lecture.RATE && t.config.channels == 1)
+            check(!meta.exists() && !audio(t).exists() && lecture.createNewFile())
+            return Lecture.Output(lecture)
+        }
         val direct = t.config.format == "WAV32"
         val file = if (direct) wave else raw
         check(!meta.exists() && !audio(t).exists() && file.createNewFile()) { "Файл дубля уже существует" }
@@ -76,7 +82,8 @@ internal class CaptureFiles(private val dir: File) {
         val c = t.config
         val direct = wave.exists()
         check(!direct || c.format == "WAV32")
-        val source = if (direct) wave else raw
+        val opus = c.format == Lecture.FORMAT
+        val source = if (opus) lecture else if (direct) wave else raw
         val offset = if (direct) AudioFiles.waveCaptureHeader(c.rate, c.channels, 0L).size else 0
         val frameSize = c.channels * 4L
         if (!source.exists()) {
@@ -85,18 +92,36 @@ internal class CaptureFiles(private val dir: File) {
             AtomicFile(journal).delete()
             return null
         }
-        val count = (source.length() - offset).coerceAtLeast(0L) / frameSize
+        val count = if (opus) Lecture.inspect(source, recover = true) else (source.length() - offset).coerceAtLeast(0L) / frameSize
         if (count == 0L) {
             require(t.frames == 0L)
             if (source.delete()) AtomicFile(journal).delete()
             return null
         }
         val length = offset + count * frameSize
-        val peaks = if (count == t.frames) t.peaks else recoverPeaks(source, offset, t, count)
+        val peaks = if (count == t.frames) t.peaks else if (opus) {
+            val signal = CaptureSignal(c.rate, 1)
+            val samples = FloatArray(8192)
+            Lecture.Reader(source, count).use { reader ->
+                while (signal.frames < count) {
+                    val n = minOf(count - signal.frames, samples.size.toLong()).toInt()
+                    reader.read(samples, n)
+                    signal.input(samples, n)
+                }
+            }
+            signal.overview()
+        } else recoverPeaks(source, offset, t, count)
         val take = if (count >= t.frames) t.copy(frames = count, peaks = peaks) else t.copy(
             frames = count, peaks = peaks, marks = t.marks.filter { it.frame <= count },
             gains = t.gains.filter { it.frame <= count }, autos = t.autos.filter { it.frame <= count }
         )
+        if (opus) {
+            val result = take.copy(audioBytes = source.length())
+            checkpoint(result)
+            check(!audio(result).exists())
+            Files.move(source.toPath(), audio(result).toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return result
+        }
         checkpoint(take)
         if (!direct && valid(take)) return take
         if (direct || source.length() != length) {
@@ -131,11 +156,11 @@ internal class CaptureFiles(private val dir: File) {
 
     fun recover(read: (File) -> Take?, resume: (Take) -> Unit) {
         if (!journal.exists() && !File(dir, "pending.json.bak").exists() && !raw.exists() &&
-            !wave.exists() && dir.list().orEmpty().none { it.endsWith(".part") }) return
+            !lecture.exists() && !wave.exists() && dir.list().orEmpty().none { it.endsWith(".part") }) return
         val committed = read(meta)?.takeIf { it.id == dir.name }
         val pending = read(journal)?.takeIf { it.id == dir.name }
         if (committed == null && pending == null) {
-            check(!wave.isFile && !raw.isFile) { "Не удалось прочитать журнал незавершённого дубля" }
+            check(!lecture.isFile && !wave.isFile && !raw.isFile) { "Не удалось прочитать журнал незавершённого дубля" }
             return
         }
         // Only encoder temporaries, never the sole live capture or arbitrary user files.

@@ -102,8 +102,8 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit, video: Boolean = f
     val progress by runningExport.collectAsState()
     var pending by rememberSaveable(t.id, resolve) { mutableStateOf("") }
     var error by rememberSaveable(t.id, resolve) { mutableStateOf("") }
-    var mix by rememberSaveable(t.id, resolve) { mutableStateOf(!resolve) }
-    var format by rememberSaveable(t.id, resolve) { mutableStateOf(t.config.format) }
+    var mix by rememberSaveable(t.id, resolve) { mutableStateOf(!resolve || t.config.format == Lecture.FORMAT) }
+    var format by rememberSaveable(t.id, resolve) { mutableStateOf(if (resolve && t.config.format == Lecture.FORMAT) "WAV16" else t.config.format) }
     var speed by rememberSaveable(t.id) { mutableStateOf("25") }
     var digits by rememberSaveable(t.id) { mutableStateOf("01000000") }
     var automatic by rememberSaveable(t.id) { mutableStateOf(false) }
@@ -230,7 +230,10 @@ fun ExportSheet(t: Take, resolve: Boolean, close: () -> Unit, video: Boolean = f
             }
         }
         if (mix && !video) {
-            val supported = formats.filterKeys { it != "FLAC" || t.config.rate <= 48000 }
+            val supported = formats.filterKeys {
+                (it != "FLAC" || t.config.rate <= 48000) &&
+                    (it != Lecture.FORMAT || (!resolve && t.config.rate == Lecture.RATE && t.config.channels == 1))
+            }
             ExportMenu("Формат", formats.getValue(format), supported.values.toList(), !busy, Modifier.fillMaxWidth()) { label ->
                 format = formats.entries.first { it.value == label }.key
             }
@@ -376,6 +379,7 @@ private fun shareExport(context: Context, file: File) {
         type = when (file.extension) {
             "mp4" -> "video/mp4"
             "zip" -> "application/zip"
+            "opus" -> "audio/ogg"
             "flac" -> "audio/flac"
             else -> "audio/wav"
         }
